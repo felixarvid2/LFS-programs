@@ -1,0 +1,26 @@
+[Desktop Entry]
+Name=Screenshot
+Name[sv]=Skärmbild
+GenericName=Screenshot
+GenericName[sv]=Skärmbild
+Comment=Take a picture of the screen, draw on it, hide private parts and read its text
+Comment[sv]=Ta en bild av skärmen, rita på den, dölj känsliga delar och läs texten
+Type=Application
+Exec=ai-screenshot
+Terminal=false
+Categories=COSMIC;Utility;
+Keywords=Screenshot;Capture;Screen;Crop;OCR;Text;
+Keywords[sv]=Skärmdump;Skärmbild;Fånga;Skärm;Beskär;OCR;Text;
+Icon=lfs.ainative.Screenshot
+StartupNotify=false
+Actions=screen;window;
+
+[Desktop Action screen]
+Name=Whole Screen
+Name[sv]=Hela skärmen
+Exec=ai-screenshot screen
+
+[Desktop Action window]
+Name=A Window
+Name[sv]=Ett fönster
+Exec=ai-screenshot window

@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Image Viewer
+Name[sv]=Bildvisare
+GenericName=Image Viewer
+GenericName[sv]=Bildvisare
+Comment=Look at pictures, crop, rotate, draw and hide private parts
+Comment[sv]=Se på bilder, beskär, vrid, rita och dölj känsliga delar
+Type=Application
+Exec=ai-viewer %f
+Terminal=false
+Categories=COSMIC;Graphics;Viewer;RasterGraphics;
+Keywords=Image;Picture;Photo;Crop;Rotate;
+Keywords[sv]=Bild;Foto;Beskär;Rotera;Rita;
+Icon=lfs.ainative.Viewer
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/avif;image/jxl;image/svg+xml;image/bmp;image/tiff;image/x-icon;image/vnd.microsoft.icon;image/qoi;image/x-tga;image/x-portable-anymap;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;
+StartupNotify=true

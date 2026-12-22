@@ -11,7 +11,7 @@ use ai_shared::{
     words::{local, now, tr},
 };
 use image::{ImageFormat, RgbaImage};
-use zbus::zvariant::Value;
+use zbus::Variant;
 
 pub fn folder() -> PathBuf {
     files::user_dir("PICTURES", "Pictures").join(tr("Skärmbilder", "Screenshots"))
@@ -52,21 +52,20 @@ pub fn take_over(file: &Path) -> Result<ai_picture::read::Picture, String> {
 
 /// A notification. That there is nobody to show it does not matter.
 pub fn tell(title: &str, body: &str, picture: Option<&Path>) {
-    let mut hints: HashMap<&str, Value<'_>> = HashMap::from([("desktop-entry", Value::from("lfs.ainative.Screenshot"))]);
+    let mut hints: HashMap<&str, Variant> = HashMap::from([("desktop-entry", Variant::from("lfs.ainative.Screenshot"))]);
     let picture = picture.map(|p| p.to_string_lossy().into_owned());
     if let Some(p) = &picture {
-        hints.insert("image-path", Value::from(p.as_str()));
+        hints.insert("image-path", Variant::from(p.as_str()));
     }
     let actions: [&str; 0] = [];
-    let sent = zbus::blocking::Connection::session().and_then(|c| {
-        c.call_method(
-            Some("org.freedesktop.Notifications"),
-            "/org/freedesktop/Notifications",
-            Some("org.freedesktop.Notifications"),
-            "Notify",
-            &(tr("Skärmbild", "Screenshot"), 0_u32, "lfs.ainative.Screenshot", title, body, &actions[..], &hints, 5000_i32),
-        )
-    });
+    let what = (tr("Skärmbild", "Screenshot"), 0_u32, "lfs.ainative.Screenshot", title, body, &actions[..], &hints, 5000_i32);
+    let sent = async {
+        const NAME: &str = "org.freedesktop.Notifications";
+        let bus = zbus::Connection::session().await?;
+        bus.call_method(Some(NAME), "/org/freedesktop/Notifications", Some(NAME), "Notify", &what).await
+    };
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+    let sent = rt.block_on(sent);
     if let Err(e) = sent {
         eprintln!("{title}: {body} ({e})");
     }

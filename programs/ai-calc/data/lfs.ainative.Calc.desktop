@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Calculator
+Name[sv]=Miniräknare
+GenericName=Calculator
+GenericName[sv]=Miniräknare
+Comment=Calculate, and convert units and currencies
+Comment[sv]=Räkna, och omvandla enheter och valutor
+Type=Application
+Exec=ai-calc
+Terminal=false
+Categories=COSMIC;Utility;Calculator;
+Keywords=Calculator;Math;Convert;Unit;Currency;Exchange;
+Keywords[sv]=Räkna;Kalkylator;Omvandla;Enhet;Valuta;Växelkurs;
+Icon=lfs.ainative.Calc
+StartupNotify=true

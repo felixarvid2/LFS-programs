@@ -1,0 +1,21 @@
+[Desktop Entry]
+Name=Clipboard History
+Name[sv]=Urklippshistorik
+GenericName=Clipboard History
+GenericName[sv]=Urklippshistorik
+Comment=Find what you have copied. Passwords are left out
+Comment[sv]=Hitta det du har kopierat. Lösenord tas inte med
+Type=Application
+Exec=ai-clipboard
+Terminal=false
+Categories=COSMIC;Utility;
+Keywords=Clipboard;Copy;Paste;History;
+Keywords[sv]=Urklipp;Kopiera;Klistra;Historik;
+Icon=lfs.ainative.Clipboard
+StartupNotify=false
+Actions=clear;
+
+[Desktop Action clear]
+Name=Clear the History
+Name[sv]=Töm historiken
+Exec=ai-clipboard clear

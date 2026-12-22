@@ -14,4 +14,5 @@ rustix = { version = "1", features = ["event", "fs", "mm"] }
 serde.workspace = true
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
-zbus = "5"
+tokio.workspace = true
+zbus = "6"

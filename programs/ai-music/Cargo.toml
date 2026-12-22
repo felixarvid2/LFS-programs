@@ -21,3 +21,4 @@ serde_json.workspace = true
 symphonia = { version = "0.6", features = ["all"] }
 symphonia-adapter-libopus = "0.3"
 tokio.workspace = true
+zbus = "6"

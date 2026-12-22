@@ -170,6 +170,7 @@ dependencies = [
  "symphonia",
  "symphonia-adapter-libopus",
  "tokio",
+ "zbus 6.5.0",
 ]
 
 [[package]]
@@ -199,9 +200,10 @@ dependencies = [
  "libcosmic",
  "rustix 1.1.6",
  "serde",
+ "tokio",
  "wayland-client",
  "wayland-protocols",
- "zbus 5.19.0",
+ "zbus 6.5.0",
 ]
 
 [[package]]

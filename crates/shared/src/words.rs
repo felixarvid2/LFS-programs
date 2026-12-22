@@ -134,6 +134,18 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
+/// To sort by: as [`fold`], but Swedish has å, ä and ö after z.
+pub fn order(s: &str) -> String {
+    let swedish = sv();
+    let whole = |c: char| match c {
+        'å' if swedish => "~a".into(),
+        'ä' | 'æ' if swedish => "~b".into(),
+        'ö' | 'ø' if swedish => "~c".into(),
+        c => fold(c.encode_utf8(&mut [0; 4])),
+    };
+    s.trim_start().chars().flat_map(char::to_lowercase).map(whole).collect()
+}
+
 /// Every word of the search is somewhere in the text.
 /// Both must have gone through [`fold`].
 pub fn found(folded: &str, search: &str) -> bool {
@@ -143,6 +155,17 @@ pub fn found(folded: &str, search: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swedish_order() {
+        let mut names = vec!["Östen", "Zeb", "Åsa", "Éva", "Adam", "Ärla"];
+        names.sort_by_cached_key(|n| order(n));
+        if sv() {
+            assert_eq!(names, ["Adam", "Éva", "Zeb", "Åsa", "Ärla", "Östen"]);
+        } else {
+            assert_eq!(names, ["Adam", "Ärla", "Åsa", "Éva", "Östen", "Zeb"]);
+        }
+    }
 
     // The tests run in either language.
     fn plain(s: String) -> String {
