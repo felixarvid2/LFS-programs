@@ -1,0 +1,18 @@
+[package]
+name = "ai-screenshot"
+description = "Screenshots: cut, draw, hide what is private and read text"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-picture.workspace = true
+ai-shared.workspace = true
+image.workspace = true
+libcosmic.workspace = true
+rustix = { version = "1", features = ["event", "fs", "mm"] }
+serde.workspace = true
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+tokio.workspace = true
+zbus = "6"

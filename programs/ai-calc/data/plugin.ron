@@ -1,0 +1,17 @@
+// The calculator in COSMIC's launcher: "5 mil i km", "20 usd", "= 3,5 * 2".
+// pop-launcher takes the first of two plugins with the same name, and looks
+// in /etc before /usr/lib. The name is that of its own plugin "calc", which
+// needs Qalculate!, so this one takes its place.
+(
+    name: "Calculator with unit conversion (uses Qalculate! expressions)",
+    description: "Syntax: = <calculation>\nExample: 5 mil i km, 20 usd, = 3,5 * 2, 500 + 25%",
+    query: (
+        help: "= ",
+        regex: "^\\s*([=√(.,0-9$€£¥]|[-−]\\s*[(.,0-9])",
+        isolate_with: "^\\s*=",
+        priority: High,
+    ),
+    bin: (path: "/usr/bin/ai-calc-launcher"),
+    icon: Name("lfs.ainative.Calc"),
+    history: false,
+)

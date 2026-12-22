@@ -1,0 +1,13 @@
+[package]
+name = "ai-viewer"
+description = "Picture viewer with simple editing"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-picture.workspace = true
+ai-shared.workspace = true
+image.workspace = true
+libcosmic.workspace = true
+tokio.workspace = true

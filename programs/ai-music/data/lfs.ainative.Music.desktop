@@ -1,0 +1,27 @@
+[Desktop Entry]
+Name=Music
+Name[sv]=Musik
+GenericName=Music Player
+GenericName[sv]=Musikspelare
+Comment=Play the music in your files
+Comment[sv]=Spela musiken i dina filer
+Type=Application
+Exec=ai-music %F
+Terminal=false
+Categories=COSMIC;AudioVideo;Audio;Player;Music;
+Keywords=Music;Audio;Song;Album;Player;MP3;FLAC;
+Keywords[sv]=Musik;Ljud;Låt;Album;Spelare;MP3;FLAC;
+Icon=lfs.ainative.Music
+MimeType=audio/mpeg;audio/mp3;audio/x-mp3;audio/flac;audio/x-flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/opus;audio/mp4;audio/x-m4a;audio/m4a;audio/aac;audio/x-wav;audio/wav;audio/vnd.wave;audio/x-aiff;audio/aiff;audio/x-caf;audio/x-matroska;
+StartupNotify=true
+Actions=play-pause;next;
+
+[Desktop Action play-pause]
+Name=Play or Pause
+Name[sv]=Spela eller pausa
+Exec=ai-music key play-pause
+
+[Desktop Action next]
+Name=Next
+Name[sv]=Nästa
+Exec=ai-music key next
