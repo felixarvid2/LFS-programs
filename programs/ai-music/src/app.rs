@@ -707,7 +707,10 @@ impl Music {
             Key::Named(Named::Escape) if !self.search.is_empty() => return self.update(Message::Search(String::new())),
             Key::Named(Named::Escape) => return self.update(Message::Back),
             Key::Character(c) if with.control() => match c.to_lowercase().as_str() {
-                "f" => return text_input::focus(widget::Id::new(SEARCH)),
+                "f" => {
+                    let id = || widget::Id::new(SEARCH);
+                    return Task::batch([text_input::focus(id()), text_input::select_all(id())]);
+                }
                 "q" | "w" => return self.update(Message::Close),
                 _ => {}
             },
@@ -847,12 +850,9 @@ impl cosmic::Application for Music {
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
         let mut start = Vec::new();
-        if matches!(self.page, Page::Album(..) | Page::Artist(_)) {
-            start.push(tool(named("go-previous-symbolic", 16), 32.0, tr("Tillbaka", "Back"), false, Some(Message::Back)));
-        } else {
-            // The field stays the same widget, and does not lose the keyboard.
-            start.push(space::horizontal().width(0).into());
-        }
+        // Always there, so that the field stays the same widget and keeps the keyboard.
+        let back = matches!(self.page, Page::Album(..) | Page::Artist(_)).then_some(Message::Back);
+        start.push(tool(named("go-previous-symbolic", 16), 32.0, tr("Tillbaka", "Back"), false, back));
         let mut field = text_input::search_input(tr("Sök musik", "Search music"), &self.search)
             .id(widget::Id::new(SEARCH))
             .on_input(Message::Search)
