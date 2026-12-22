@@ -1,4 +1,4 @@
-From 1bbc978798fce8d97de41277425424794ddbe297 Mon Sep 17 00:00:00 2001
+From 8ce0bcd6ec18f304d46159b90d377369666f2725 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 22 Dec 2026 16:56:56 +0000
 Subject: [PATCH] =?UTF-8?q?Skrivbordsprogrammen:=20sk=C3=A4rmbild,=20bildv?=
@@ -182,7 +182,7 @@ index 0000000..d33f1a4
 +'''
 diff --git a/recipes/lfs-programs/recipe.toml b/recipes/lfs-programs/recipe.toml
 new file mode 100644
-index 0000000..82d250e
+index 0000000..3d0b361
 --- /dev/null
 +++ b/recipes/lfs-programs/recipe.toml
 @@ -0,0 +1,43 @@
@@ -203,10 +203,10 @@ index 0000000..82d250e
 +
 +[depends]
 +# dav1d: AVIF. alsa-lib: sound. CMake builds the Opus decoder that ai-music
-+# brings with it. Wayland and libxkbcommon are opened at run time.
++# brings with it. Wayland is opened at run time.
 +# curl fetches the exchange rates, and tesseract reads text in pictures.
 +build = ["rustc", "cmake", "dav1d", "alsa-lib", "libxkbcommon"]
-+run = ["dav1d", "alsa-lib", "curl", "tesseract", "cosmic-session"]
++run = ["curl", "tesseract", "cosmic-session"]
 +
 +[build]
 +# install.sh also installs the launcher plugin (/etc/pop-launcher), Super+V
