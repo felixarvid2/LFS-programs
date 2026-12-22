@@ -124,7 +124,7 @@ pub fn letters(width: f32) -> f32 {
 
 /// How wide the marker is, for a line of this width.
 pub fn marker(width: f32) -> f32 {
-    width * 4.0
+    width * 5.0
 }
 
 /// A line through all the points, bent softly at each of them.

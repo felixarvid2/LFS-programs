@@ -160,6 +160,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-screenshot"
+version = "0.1.0"
+dependencies = [
+ "ai-picture",
+ "ai-shared",
+ "image",
+ "libcosmic",
+ "rustix 1.1.6",
+ "serde",
+ "wayland-client",
+ "wayland-protocols",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "ai-shared"
 version = "0.1.0"
 dependencies = [
@@ -172,6 +187,17 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
+]
+
+[[package]]
+name = "ai-viewer"
+version = "0.1.0"
+dependencies = [
+ "ai-picture",
+ "ai-shared",
+ "image",
+ "libcosmic",
+ "tokio",
 ]
 
 [[package]]
@@ -303,6 +329,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "serde",
+ "serde_repr",
  "tokio",
  "wayland-backend",
  "wayland-client",

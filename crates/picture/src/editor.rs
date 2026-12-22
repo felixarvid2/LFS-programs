@@ -1127,7 +1127,7 @@ impl canvas::Program<Message, Theme, Renderer> for Over<'_> {
                 let r = boxed(p);
                 let off = e.not.contains(&i);
                 if !off {
-                    frame.fill_rectangle(r.position(), r.size(), Color { a: 0.82, ..Color::BLACK });
+                    frame.fill_rectangle(r.position(), r.size(), Color { a: 0.75, ..Color::BLACK });
                 }
                 let dash = [4.0, 4.0];
                 let mut line = Stroke::default().with_width(2.0).with_color(accent);
@@ -1203,24 +1203,33 @@ impl Editor {
                 frame.stroke(&Path::line(Point::new(a.x, y), Point::new(b.x, y)), line(0.4, 1.0));
             }
         }
+        // Dark around the white, so that it is seen on every picture.
+        let edge = Color { a: 0.35, ..Color::BLACK };
+        frame.stroke(&Path::rectangle(a, size), Stroke::default().with_width(3.5).with_color(edge));
         frame.stroke(&Path::rectangle(a, size), line(0.9, 1.5));
         // The corners and the middles, where it can be held.
         let long = 18.0_f32.min(size.width / 3.0).min(size.height / 3.0).max(4.0);
         let middle = Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
-        let thick = Stroke { line_cap: LineCap::Round, line_join: LineJoin::Round, ..line(1.0, 4.0) };
+        let mut held = Vec::new();
         for (x, sx) in [(a.x, 1.0), (b.x, -1.0)] {
             for (y, sy) in [(a.y, 1.0), (b.y, -1.0)] {
-                let p = Path::new(|p| {
+                held.push(Path::new(|p| {
                     p.move_to(Point::new(x + sx * long, y));
                     p.line_to(Point::new(x, y));
                     p.line_to(Point::new(x, y + sy * long));
-                });
-                frame.stroke(&p, thick);
+                }));
             }
-            frame.stroke(&Path::line(Point::new(x, middle.y - long / 2.0), Point::new(x, middle.y + long / 2.0)), thick);
+            held.push(Path::line(Point::new(x, middle.y - long / 2.0), Point::new(x, middle.y + long / 2.0)));
         }
         for y in [a.y, b.y] {
-            frame.stroke(&Path::line(Point::new(middle.x - long / 2.0, y), Point::new(middle.x + long / 2.0, y)), thick);
+            held.push(Path::line(Point::new(middle.x - long / 2.0, y), Point::new(middle.x + long / 2.0, y)));
+        }
+        let round = |s: Stroke<'static>| Stroke { line_cap: LineCap::Round, line_join: LineJoin::Round, ..s };
+        for p in &held {
+            frame.stroke(p, round(Stroke::default().with_width(6.5).with_color(edge)));
+        }
+        for p in &held {
+            frame.stroke(p, round(line(1.0, 4.0)));
         }
     }
 

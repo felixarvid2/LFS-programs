@@ -157,7 +157,10 @@ pub fn sensitive(words: &[Word]) -> Vec<Part> {
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let mut last = None;
         for i in secret::sensitive(&texts) {
-            let p = grown(line[i].part);
+            // To the sides as far as there is room, but not over the words beside.
+            let before = i.checked_sub(1).map_or(0, |i| line[i].part.x + line[i].part.w);
+            let after = line.get(i + 1).map_or(u32::MAX, |w| w.part.x);
+            let p = grown(line[i].part, before, after);
             match (last, all.last_mut()) {
                 (Some(l), Some(part)) if l + 1 == i => *part = both(*part, p),
                 _ => all.push(p),
@@ -181,11 +184,14 @@ fn with_at(word: &str) -> String {
     at.map_or_else(|| word.into(), |at| letters.iter().enumerate().map(|(i, c)| if i == at { '@' } else { *c }).collect())
 }
 
-/// A little outside the letters: what sticks up and down says a lot.
-fn grown(p: Part) -> Part {
-    let more = (p.h / 6).max(2);
-    let (x, y) = (p.x.saturating_sub(more), p.y.saturating_sub(more));
-    Part { x, y, w: p.x + p.w + more - x, h: p.y + p.h + more - y }
+/// Outside the letters: what sticks out says a lot, and the places are not
+/// exact. The first letter of a line of digits is often half outside.
+fn grown(p: Part, before: u32, after: u32) -> Part {
+    let (side, more) = ((p.h * 2 / 3).max(3), (p.h / 5).max(2));
+    let y = p.y.saturating_sub(more);
+    let x = p.x.saturating_sub(side).max((before + 1).min(p.x));
+    let end = (p.x + p.w + side).min(after.saturating_sub(1).max(p.x + p.w));
+    Part { x, y, w: end - x, h: p.y + p.h + more - y }
 }
 
 fn both(a: Part, b: Part) -> Part {
@@ -219,7 +225,7 @@ mod tests {
         assert_eq!(nearest(&[], At::new(1.0, 1.0)), None);
         let s = sensitive(&w);
         assert_eq!(s.len(), 2);
-        assert_eq!(s[0], Part { x: 28, y: 3, w: 84, h: 14 });
+        assert_eq!(s[0], Part { x: 26, y: 3, w: 90, h: 14 });
         assert!(words("nonsense\n5\t1", 1).is_empty());
     }
 

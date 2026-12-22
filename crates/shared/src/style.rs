@@ -74,6 +74,28 @@ pub fn card<'a, M: Msg>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content).padding(16).width(Length::Fill).class(theme::Container::Card).into()
 }
 
+/// The whole window below the header, from edge to edge, for a program that
+/// has turned off libcosmic's own container with its margins.
+/// `sharp` is when the window has no round corners.
+pub fn page<'a, M: Msg>(content: impl Into<Element<'a, M>>, sharp: bool) -> Element<'a, M> {
+    container(content)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .class(theme::Container::custom(move |t| {
+            let c = t.cosmic();
+            let [_, _, right, left] = c.radius_s().map(|r| if r < 4.0 { r } else { r + 4.0 });
+            let corners = if sharp { [0.0; 4] } else { [0.0, 0.0, right, left] };
+            container::Style {
+                background: Some(Background::Color(c.background(t.transparent).base.into())),
+                text_color: Some(c.on_bg_color().into()),
+                icon_color: Some(c.on_bg_color().into()),
+                border: Border { radius: corners.into(), ..Default::default() },
+                ..Default::default()
+            }
+        }))
+        .into()
+}
+
 /// A quiet place where a picture is missing or not there yet.
 pub fn hollow<'a, M: Msg>(content: impl Into<Element<'a, M>>, width: f32, height: f32, round: f32) -> Element<'a, M> {
     container(content)
@@ -210,7 +232,10 @@ pub fn tool<'a, M: Msg>(
         let c = t.cosmic();
         let part = c.background(t.transparent).component.clone();
         let mut ink: Color = if on { c.on_accent_color().into() } else { part.on.into() };
-        ink.a *= strength;
+        // Icons are painted without regard to alpha, so it is mixed here.
+        let under: Color = c.background(false).base.into();
+        let mix = |a: f32, b: f32| a * strength + b * (1.0 - strength);
+        ink = Color { r: mix(ink.r, under.r), g: mix(ink.g, under.g), b: mix(ink.b, under.b), a: 1.0 };
         let back = if on {
             Some(c.accent_color().into())
         } else {

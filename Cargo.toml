@@ -22,12 +22,13 @@ tokio = { version = "1", features = ["rt", "time"] }
 # The same libcosmic as ai-store, ai-monitor and recipes/cosmic-applets in the
 # LFS repository (epoch 1.12.0), so that every program looks the same.
 # Without the wgpu feature on purpose: windows are drawn by the CPU, so the
-# programs never wake the NVIDIA card.
+# programs never wake the NVIDIA card. xdg-portal is the window for choosing
+# files and folders.
 [workspace.dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic"
 rev = "be7937d5c2495d002311709d0e68c3f8f845265a"
 default-features = false
-features = ["dbus-config", "tokio", "wayland", "winit"]
+features = ["dbus-config", "tokio", "wayland", "winit", "xdg-portal"]
 
 [profile.release]
 opt-level = 3
@@ -35,6 +36,9 @@ panic = "abort"
 lto = "thin"
 
 # Drawing and decoding are unbearable without optimisation.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
 debug = false
