@@ -143,6 +143,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-clipboard"
+version = "0.1.0"
+dependencies = [
+ "ai-shared",
+ "image",
+ "libc",
+ "libcosmic",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ai-picture"
 version = "0.1.0"
 dependencies = [

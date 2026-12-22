@@ -1,0 +1,14 @@
+[package]
+name = "ai-clipboard"
+description = "Clipboard history that can be searched and leaves passwords out"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-shared.workspace = true
+image.workspace = true
+libc = "0.2"
+libcosmic.workspace = true
+serde.workspace = true
+serde_json.workspace = true
