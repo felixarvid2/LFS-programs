@@ -1,0 +1,340 @@
+From 1bbc978798fce8d97de41277425424794ddbe297 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 16:56:56 +0000
+Subject: [PATCH] =?UTF-8?q?Skrivbordsprogrammen:=20sk=C3=A4rmbild,=20bildv?=
+ =?UTF-8?q?isare,=20urklippshistorik,=20musik=20och=20minir=C3=A4knare?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Receptet lfs-programs bygger fem egna program i Rust med libcosmic ur
+felixarvid2/LFS-programs. leptonica och tesseract, som läser text ur bilder,
+finns inte i BLFS och har egna recept. PrintScreen och mediatangenterna går
+till programmen genom receptet för cosmic-settings-daemon.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01Sk68kdfGUSSuM6LZqYFJyf
+---
+ README.md                                  |  3 +-
+ docs/att-prova.md                          |  8 ++++
+ docs/bygglista.md                          |  3 +-
+ docs/cosmic.md                             | 21 ++++++++-
+ recipes/cosmic-settings-daemon/recipe.toml |  4 ++
+ recipes/leptonica/recipe.toml              | 35 ++++++++++++++
+ recipes/lfs-programs/recipe.toml           | 43 +++++++++++++++++
+ recipes/tesseract/recipe.toml              | 55 ++++++++++++++++++++++
+ tools/cosmic/gen-recipes.py                |  9 ++++
+ tools/cosmic/install-all.sh                |  7 +--
+ 10 files changed, 182 insertions(+), 6 deletions(-)
+ create mode 100644 recipes/leptonica/recipe.toml
+ create mode 100644 recipes/lfs-programs/recipe.toml
+ create mode 100644 recipes/tesseract/recipe.toml
+
+diff --git a/README.md b/README.md
+index 18770ea..2da34e5 100644
+--- a/README.md
++++ b/README.md
+@@ -34,7 +34,7 @@ LFS 13.1 + BLFS · Linux 7.3 + NVIDIA open modules · AMD iGPU för skärmen
+ | [`docs/containrar.md`](docs/containrar.md) | Andra distributioners paket: distrobox (apt, dnf, pacman i en container med podman utan root) och Nix (nixpkgs per användare) |
+ | [`docs/att-prova.md`](docs/att-prova.md) | **Checklista:** allt som ska provas på laptopen, nu under Pop!_OS och sedan på LFS |
+ | `lpkg/` | Pakethanteraren `lpkg` (Python, bara standardbiblioteket) och tester |
+-| `recipes/` | Recept: `linux`, `linux-firmware`, `libglvnd`, `nvidia-open`, `nvidia-utils`, `switcheroo-control`, `goose`, `shaderc` och `llama-cpp` (den lokala modellen), `just`, `greetd`, `kladd`, brandväggen (`libmnl`, `libnftnl`, `nftables`), Flatpak (`pyparsing`, `libostree`, `flatpak`), containrar (`go`, `conmon`, `crun`, `passt`, `catatonit`, `netavark`, `podman`, `distrobox`), `nix`, vardagsinställningarna `desktop-defaults` (minne och btrfs scrub), emoji-typsnittet `noto-emoji`, svenska och engelska ordlistor (`hunspell-dicts`), Android-telefoner i filhanteraren (`libmtp`), TPM2-stödet för systemd (`tpm2-tss`), Steams udev-regler för handkontroller (`steam-devices`), `cosmic-applet-ai`, Systempanelen `ai-monitor`, Programbutiken `ai-store`, installationsprogrammet `ai-installer`, COSMIC (`cosmic-*`, `pop-launcher`, `xdg-desktop-portal-cosmic`, metapaketet `cosmic-desktop`) och säkerhetsuppdateringar av LFS-paket (`openssl`, `expat`, `pcre2`, `util-linux`, `vim`, `xz`, `zlib`, `d-bus`, `libffi`, `patch`, `pkgconf`, `shadow`) |
++| `recipes/` | Recept: `linux`, `linux-firmware`, `libglvnd`, `nvidia-open`, `nvidia-utils`, `switcheroo-control`, `goose`, `shaderc` och `llama-cpp` (den lokala modellen), `just`, `greetd`, `kladd`, skrivbordsprogrammen `lfs-programs` (med `leptonica` och `tesseract`), brandväggen (`libmnl`, `libnftnl`, `nftables`), Flatpak (`pyparsing`, `libostree`, `flatpak`), containrar (`go`, `conmon`, `crun`, `passt`, `catatonit`, `netavark`, `podman`, `distrobox`), `nix`, vardagsinställningarna `desktop-defaults` (minne och btrfs scrub), emoji-typsnittet `noto-emoji`, svenska och engelska ordlistor (`hunspell-dicts`), Android-telefoner i filhanteraren (`libmtp`), TPM2-stödet för systemd (`tpm2-tss`), Steams udev-regler för handkontroller (`steam-devices`), `cosmic-applet-ai`, Systempanelen `ai-monitor`, Programbutiken `ai-store`, installationsprogrammet `ai-installer`, COSMIC (`cosmic-*`, `pop-launcher`, `xdg-desktop-portal-cosmic`, metapaketet `cosmic-desktop`) och säkerhetsuppdateringar av LFS-paket (`openssl`, `expat`, `pcre2`, `util-linux`, `vim`, `xz`, `zlib`, `d-bus`, `libffi`, `patch`, `pkgconf`, `shadow`) |
+ | `agent/` | Python-paketet `ai-agent`: MCP-servrarna för systemd, paket, nätverk, hårdvara, snapshots, omstarter och nätverk (`actions`) och filer och paket (`changes`), snapshot- och ändringshjälparna, hälsokollen, den lokala modellen (`ai-local`), maskering av känslig data, startskriptet för goose, klienten `ai` och pluginet till COSMIC:s launcher. I `agent/cosmic-applet-ai` finns panel-appleten, i `agent/ai-monitor` Systempanelen, i `agent/ai-store` Programbutiken och i `agent/ai-installer` installationsprogrammet (Rust) |
+ | `tools/kontroll.sh` | Kör alla tester och kontrollerar recepten, skalskripten, systemd-enheterna och udev-reglerna. GitHub Actions kör det vid varje push |
+ | `tools/cosmic/` | `gen-recipes.py` som skapar COSMIC-recepten ur cosmic-epoch, och `install-all.sh` som bygger allt |
+@@ -55,6 +55,7 @@ LFS 13.1 + BLFS · Linux 7.3 + NVIDIA open modules · AMD iGPU för skärmen
+ | Panel-appleten `cosmic-applet-ai` | Byggd med `lpkg` i en container. 8 enhetstester. `--check` provat mot en riktig `goose serve` med låtsasmodell, och popupen visuellt provad i weston. **Inte provad i COSMIC-panelen än** |
+ | Systempanelen `ai-monitor` | Ersätter COSMIC Monitor. Byggd med `lpkg` (`--locked`) i en container. 30 enhetstester. Klickad igenom med mus och tangentbord i weston mot en påhittad laptop (`/sys`, `systemctl`, `nvidia-smi`): sök, avsluta, starta tjänst, fråga agenten. **Inte provad på laptopen eller i COSMIC än** ([agent.md](docs/agent.md#systempanelen)) |
+ | Programbutiken `ai-store` | Ersätter COSMIC Store. Byggd med `lpkg` (`--locked`) i en container. 35 enhetstester. Klickad igenom i weston mot riktiga Flathub: söka, installera, avbryta, uppdatera, ta bort, tillägg, ny källa, utan nät. **Inte provad på laptopen eller i COSMIC än**, och inte med polkit ([flatpak.md](docs/flatpak.md#programbutiken)) |
++| Skrivbordsprogrammen `lfs-programs` (skärmbild, bildvisare, urklippshistorik, musik, miniräknare), `leptonica` och `tesseract` | Byggda med `lpkg` (`--locked`) i en container. 79 enhetstester. Klickade igenom i ett nästlat `cosmic-comp` 1.12 i ljust och mörkt läge och i dubbel skala, miniräknaren också genom `pop-launcher`, och ljudet inspelat och mätt genom PipeWire. **Inte provade på laptopen än**: flera skärmar, riktigt ljudkort, notisen och mediatangenterna ([cosmic.md](docs/cosmic.md#skrivbordsprogrammen)) |
+ | Brandväggen (`libmnl`, `libnftnl`, `nftables`) | Byggd med `lpkg` i en container. Regeluppsättningen provad i nätverksnamnrymder: stängd som standard, öppnad med en fil i `/etc/nftables.d/`, och stängda reservregler när en fil är trasig. Se [`docs/brandvagg.md`](docs/brandvagg.md). **Inte provad på laptopen** |
+ | Minnet och tangentbordet (`desktop-defaults`) | Byggt och installerat med `lpkg` i en testrot (enheterna slås på, och oomd hoppas över med ett meddelande när det saknas). zram-skriptet provat i containern: start, en andra start, stopp och reservvägen utan zstd. Scrub-timern slås på när roten är btrfs. Tangentbordsfilen för COSMIC läst med cosmic-comp-config och cosmic-config från samma commit som recepten: utan den blir layouten tom, med den `se`, och användarens egen fil går före. Se [`docs/minne.md`](docs/minne.md). **Inte provat på laptopen** |
+ | Flatpak (`pyparsing`, `libostree`, `flatpak`) | Byggt med `lpkg` i en container och installerat där: Flathub syns utan nät vid installationen, och `/var/lib/flatpak` blir en egen subvolym. `cosmic-store` är byggd mot den (länkar mot libflatpak och libostree). Se [`docs/flatpak.md`](docs/flatpak.md). **Inte provat på laptopen** |
+diff --git a/docs/att-prova.md b/docs/att-prova.md
+index a5f0fc3..dabbeee 100644
+--- a/docs/att-prova.md
++++ b/docs/att-prova.md
+@@ -610,6 +610,14 @@ Kommandona finns i [`nvidia-hybrid.md`](nvidia-hybrid.md#verifiera).
+   - [ ] filväljaren går via portalen
+   - [ ] ljud spelas i ett bildspel (ALSA via PipeWire)
+   - [ ] stavningskontrollen finns för Svenska och English (US), och "dokumnet" stryks under med förslaget "dokument" (`hunspell-dicts`)
++- [ ] Skrivbordsprogrammen (`lfs-programs`, installerade av `install-all.sh`, se [cosmic.md](cosmic.md#skrivbordsprogrammen)):
++  - [ ] PrintScreen öppnar `ai-screenshot`. Bilden blir skarp med skärmens skala, och med en extra skärm inkopplad går det att välja på båda
++  - [ ] *Hitta känsligt* och *Läs text* fungerar (`tesseract --list-langs` visar `eng` och `swe`)
++  - [ ] Super+V öppnar urklippshistoriken, och `systemctl --user status ai-clipboard` är igång efter inloggningen
++  - [ ] ett lösenord som kopieras ur din lösenordshanterare syns inte i historiken
++  - [ ] en bild öppnas i `ai-viewer` och en `.flac` i `ai-music` vid dubbelklick. En film öppnas i COSMIC Player
++  - [ ] ljudet går utan knäppar, och mediatangenterna styr `ai-music` och webbläsaren
++  - [ ] `5 mil i km` och `20 usd` i startprogrammet ger svar, och Enter kopierar
+ - [ ] Bluetooth-hörlurar: parkoppla i COSMIC:s inställningar, ljud spelas, och mikrofonen fungerar i ett samtal (`wpctl status` visar dem)
+ - [ ] Emoji syns i färg i COSMIC Terminal och i en webbläsare (`fc-match emoji` ger Noto Color Emoji)
+ - [ ] Ett USB-minne (FAT, exFAT eller NTFS) syns i filhanterarens sidopanel, monteras med ett klick utan lösenord och kan matas ut. `gio mount -l` listar det
+diff --git a/docs/bygglista.md b/docs/bygglista.md
+index 4d11245..3df6600 100644
+--- a/docs/bygglista.md
++++ b/docs/bygglista.md
+@@ -182,7 +182,7 @@ Detaljerna finns i [nvidia-hybrid.md](nvidia-hybrid.md).
+      - Android-telefoner: kör `lpkg install libmtp` före gvfs och ta bort `-D mtp=false`. libmtp finns inte i BLFS. Dess udev-regler ger den inloggade användaren tillgång till telefonen.
+      - Polkit-reglerna som följer med UDisks låter den inloggade användaren montera USB-minnen utan lösenord. Säkerhetskopiedisken (etikett `ai-backup`) monteras inte av skrivbordet, se [agent.md](agent.md#säkerhetskopior).
+ 7. **Portaler:** [xdg-desktop-portal](https://www.linuxfromscratch.org/blfs/view/stable-systemd/x/xdg-desktop-portal.html), [libportal](https://www.linuxfromscratch.org/blfs/view/stable-systemd/general/libportal.html). Portalen för COSMIC (`xdg-desktop-portal-cosmic`) byggs i nästa steg.
+-8. **COSMIC:** kontrollera först att LLVM från fas 4 byggdes med Clang, som BLFS-sidan gör som standard: cosmic-greeter behöver `libclang.so` för att generera sina PAM-bindningar. Kör sedan `tools/cosmic/install-all.sh` som root. Skriptet tar först en snapshot av `/`. Sedan bygger det `just` och `greetd`, alla komponenter i `cosmic-desktop` och sist Kladd med svenska och engelska ordlistor (`hunspell-dicts`). Det tar några timmar: ungefär 25 Rust-byggen som hämtar sina crates från crates.io. Kör om skriptet efter ett fel, så hoppas färdiga paket över.
++8. **COSMIC:** kontrollera först att LLVM från fas 4 byggdes med Clang, som BLFS-sidan gör som standard: cosmic-greeter behöver `libclang.so` för att generera sina PAM-bindningar. Kör sedan `tools/cosmic/install-all.sh` som root. Skriptet tar först en snapshot av `/`. Sedan bygger det `just` och `greetd`, alla komponenter i `cosmic-desktop` och sist Kladd med svenska och engelska ordlistor (`hunspell-dicts`) och de egna skrivbordsprogrammen (`lfs-programs`, med `leptonica` och `tesseract`), som kräver alsa-lib (steg 1), dav1d (steg 5) och CMake (fas 3). Det tar några timmar: ungefär 25 Rust-byggen som hämtar sina crates från crates.io. Kör om skriptet efter ett fel, så hoppas färdiga paket över.
+ 9. **Inloggning:** `systemctl enable cosmic-greeter`. Det ger greetd med COSMIC:s inloggningsskärm som `display-manager.service`. Starta om.
+ 10. **Program:**
+    - **Kladd**, din egen texteditor för text, Markdown, Word, OpenDocument, PDF, PowerPoint och kod. Den installeras av `install-all.sh`, eller separat med `lpkg install kladd`. Receptet är låst till taggen v2.21.1, och för att uppgradera ändrar du version och commit i `recipes/kladd/recipe.toml`. Kladd blir **standardprogram** för text, Markdown, kod, Word, OpenDocument, PDF och CSV, men inte för webbsidor. Det styrs av `/etc/xdg/mimeapps.list`, som går före COSMIC:s egna förval. Ditt eget val i COSMIC:s inställningar går i sin tur före den filen. Kladd behöver alsa-lib (steg 1) för att bygga. Den använder också flera program när de finns:
+@@ -234,6 +234,7 @@ Klart:
+ - Appleten i COSMIC-panelen (`cosmic-applet-ai`): samtal med agenten, läget som ikon och knappar för godkännanden. Den installeras av `install-all.sh` och finns i standardpanelen, se [agent.md](agent.md#appleten-i-cosmic-panelen).
+ - Systempanelen (`ai-monitor`): hälsokollens fynd, program, tjänster och resurser i ett fönster, med *Fråga agenten* på varje fynd. Den ersätter COSMIC Monitor och installeras av `install-all.sh`, se [agent.md](agent.md#systempanelen).
+ - Programbutiken (`ai-store`): program och panel-appletar från Flathub, med *Vad det kommer åt* i klartext och *Fråga agenten* på varje program. Den ersätter COSMIC Store och installeras av `install-all.sh` när Flatpak finns, se [flatpak.md](flatpak.md#programbutiken).
++- Skrivbordsprogrammen (`lfs-programs`): skärmbild, bildvisare, urklippshistorik, musikspelare och miniräknare, den sista också i startprogrammet. De installeras av `install-all.sh`, se [cosmic.md](cosmic.md#skrivbordsprogrammen).
+ - MCP-servern `changes`: agenten kan ändra konfigurationsfiler i `/etc` och installera paket med lpkg. Polkit-regeln `50-ai-changes.rules` säger vilka filer och paket. Root-hjälparen `ai-changesd` tar en snapshot först och sparar varje ändring, så att den kan ångras med `ai-changes undo`. Se [agent.md](agent.md#mcp-servern-changes).
+ - Hälsokollen `ai-health`: varje timme letar en timer efter trasiga units, full disk, en kernel som kräver omstart, paket som behöver byggas om, snapshots som inte fungerar och krascher. Nya problem ger en notis med knappen *Ask the agent*, och appleten visar dem. Se [agent.md](agent.md#hälsokollen).
+ - Säkerhetsmeddelanden `ai-advisories`: varje dag hämtas LFS- och BLFS-redaktörernas säkerhetsmeddelanden och jämförs med versionerna i lpkg-databasen, även de LFS-paket som registrerats med `lpkg adopt`. Paket som berörs blir fynd i hälsokollen, och agenten läser meddelandena med `security_advisories`. Se [agent.md](agent.md#säkerhetsmeddelanden).
+diff --git a/docs/cosmic.md b/docs/cosmic.md
+index dddb785..80a0d18 100644
+--- a/docs/cosmic.md
++++ b/docs/cosmic.md
+@@ -33,10 +33,29 @@ sudo tools/cosmic/install-all.sh
+ sudo systemctl enable cosmic-greeter
+ ```
+ 
+-`install-all.sh` bygger först `just` och `greetd`, sedan varje komponent och sedan `cosmic-desktop`. Sist bygger det AI-agentens panel-applet (`cosmic-applet-ai`, se [agent.md](agent.md#appleten-i-cosmic-panelen)), Systempanelen (`ai-monitor`, se [agent.md](agent.md#systempanelen)), Kladd och, om Flatpak finns, Programbutiken (`ai-store`). Systempanelen ersätter COSMIC Monitor, som därför inte ingår i `cosmic-desktop`. Receptet `cosmic-monitor` finns kvar för den som vill ha båda: `lpkg install cosmic-monitor`. `gen-recipes.py` lägger in appleten i `cosmic-panel`s standardpanel. Panelen hoppar över applets som inte är installerade. Paket som redan är installerade i rätt version hoppas över, så kör om skriptet om något bygge går fel.
++`install-all.sh` bygger först `just` och `greetd`, sedan varje komponent och sedan `cosmic-desktop`. Sist bygger det AI-agentens panel-applet (`cosmic-applet-ai`, se [agent.md](agent.md#appleten-i-cosmic-panelen)), Systempanelen (`ai-monitor`, se [agent.md](agent.md#systempanelen)), Kladd, [skrivbordsprogrammen](#skrivbordsprogrammen) (`lfs-programs`) och, om Flatpak finns, Programbutiken (`ai-store`). Systempanelen ersätter COSMIC Monitor, som därför inte ingår i `cosmic-desktop`. Receptet `cosmic-monitor` finns kvar för den som vill ha båda: `lpkg install cosmic-monitor`. `gen-recipes.py` lägger in appleten i `cosmic-panel`s standardpanel. Panelen hoppar över applets som inte är installerade. Paket som redan är installerade i rätt version hoppas över, så kör om skriptet om något bygge går fel.
+ 
+ Räkna med några timmar. Det är ungefär 25 Rust-byggen, och varje bygge hämtar sina crates från crates.io.
+ 
++## Skrivbordsprogrammen
++
++Receptet `lfs-programs` bygger fem egna program ur [LFS-programs](https://github.com/felixarvid2/LFS-programs), skrivna i Rust med libcosmic som Programbutiken och Systempanelen:
++
++| Program | Start | Ersätter |
++|---|---|---|
++| Skärmbild (`ai-screenshot`) | PrintScreen | `cosmic-screenshot` |
++| Bildvisare (`ai-viewer`) | dubbelklick på en bild | `cosmic-viewer` som förval |
++| Urklippshistorik (`ai-clipboard`) | Super+V | – |
++| Musik (`ai-music`) | dubbelklick på en ljudfil | `cosmic-player` som förval för ljud. Film öppnas fortfarande där |
++| Miniräknare (`ai-calc`) | en siffra eller `=` i startprogrammet | pop-launchers `calc`, som kräver Qalculate |
++
++- **Text ur bilder** läses av `tesseract` med svenska och engelska. Det och `leptonica` finns inte i BLFS och har egna recept.
++- **PrintScreen och mediatangenterna** sätts i receptet för `cosmic-settings-daemon` (tabellen `BUILD` i `gen-recipes.py`). Mediatangenterna använder `ai-music key …` i stället för `playerctl`, som inte finns här. Om `cosmic-settings-daemon` byggdes före den ändringen: `sudo lpkg install cosmic-settings-daemon`.
++- **Super+V** ligger i `/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom`. COSMIC läser den tills du har lagt till en egen genväg. Har du redan egna: lägg till Super+V med kommandot `ai-clipboard` i Inställningar.
++- **Standardprogrammen** står i `/etc/xdg/cosmic-mimeapps.list`. Ditt eget val i Inställningar går före.
++- **Urklippshistoriken** fylls av användartjänsten `ai-clipboard.service`, som startar vid inloggningen.
++- `cosmic-viewer` och `cosmic-screenshot` finns kvar. Vill du bara ha en bildvisare i menyn: `sudo lpkg remove cosmic-viewer`.
++
+ ## Inloggning: greetd och cosmic-greeter
+ 
+ Inloggningen sköts av [greetd](https://git.sr.ht/~kennylevinsen/greetd), en liten inloggningsdemon, med `cosmic-greeter` som grafiskt gränssnitt. Receptet för `cosmic-greeter` installerar:
+diff --git a/recipes/cosmic-settings-daemon/recipe.toml b/recipes/cosmic-settings-daemon/recipe.toml
+index 5dc076f..e5ae769 100644
+--- a/recipes/cosmic-settings-daemon/recipe.toml
++++ b/recipes/cosmic-settings-daemon/recipe.toml
+@@ -17,4 +17,8 @@ build = ["rustc", "just", "pipewire"]
+ script = '''
+ just build-release --locked
+ just rootdir="$PKG" prefix=/usr install
++keys="$PKG/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"
++sed -i -e 's/"playerctl \(play-pause\|next\|previous\)"/"ai-music key \1"/' \
++       -e 's/"cosmic-screenshot"/"command -v ai-screenshot >\/dev\/null \&\& exec ai-screenshot; cosmic-screenshot"/' "$keys"
++[ "$(grep -c 'ai-music key\|exec ai-screenshot' "$keys")" = 4 ]
+ '''
+diff --git a/recipes/leptonica/recipe.toml b/recipes/leptonica/recipe.toml
+new file mode 100644
+index 0000000..d33f1a4
+--- /dev/null
++++ b/recipes/leptonica/recipe.toml
+@@ -0,0 +1,35 @@
++# Leptonica: the picture library Tesseract reads text with. Not in BLFS.
++
++[package]
++name = "leptonica"
++version = "1.87.0"
++description = "Image processing library (for Tesseract)"
++
++[[source]]
++url = "https://github.com/DanBloomberg/leptonica/releases/download/{version}/leptonica-{version}.tar.gz"
++sha256 = "c73363397f96eb1295602bf44d708a994ad42046c791bf03ea0505d829bdb6a7"
++
++[upstream]
++git = "https://github.com/DanBloomberg/leptonica"
++
++[depends]
++# Only what Tesseract needs: ai-screenshot and ai-viewer hand over PNG. The
++# rest (JPEG, TIFF, WebP …) is left out, whatever is installed.
++build = ["libpng"]
++
++[build]
++script = '''
++./configure --prefix=/usr       \
++            --disable-static    \
++            --disable-programs  \
++            --with-libpng       \
++            --without-jpeg      \
++            --without-giflib    \
++            --without-libtiff   \
++            --without-libwebp   \
++            --without-libwebpmux \
++            --without-libopenjpeg
++make
++make DESTDIR="$PKG" install
++install -Dm644 leptonica-license.txt "$PKG/usr/share/licenses/leptonica/leptonica-license.txt"
++'''
+diff --git a/recipes/lfs-programs/recipe.toml b/recipes/lfs-programs/recipe.toml
+new file mode 100644
+index 0000000..82d250e
+--- /dev/null
++++ b/recipes/lfs-programs/recipe.toml
+@@ -0,0 +1,43 @@
++# Our own desktop programs, in Rust with libcosmic like ai-store and
++# ai-monitor: ai-calc (calculator, also in COSMIC's launcher), ai-viewer
++# (pictures), ai-screenshot, ai-clipboard (clipboard history) and ai-music.
++# https://github.com/felixarvid2/LFS-programs
++# To upgrade: new version and commit here, then `lpkg install lfs-programs`.
++
++[package]
++name = "lfs-programs"
++version = "0.1.0"
++description = "Calculator, image viewer, screenshots, clipboard history and music player"
++
++[[source]]
++git = "https://github.com/felixarvid2/LFS-programs"
++commit = "3679a7aa4ed76c8d8f16bc9c92a3f9750d6a8b6f"
++
++[depends]
++# dav1d: AVIF. alsa-lib: sound. CMake builds the Opus decoder that ai-music
++# brings with it. Wayland and libxkbcommon are opened at run time.
++# curl fetches the exchange rates, and tesseract reads text in pictures.
++build = ["rustc", "cmake", "dav1d", "alsa-lib", "libxkbcommon"]
++run = ["dav1d", "alsa-lib", "curl", "tesseract", "cosmic-session"]
++
++[build]
++# install.sh also installs the launcher plugin (/etc/pop-launcher), Super+V
++# for the clipboard history, its user service, and the default programs for
++# pictures and music (/etc/xdg/cosmic-mimeapps.list). PrintScreen and the
++# media keys are set in recipes/cosmic-settings-daemon.
++script = '''
++grep -qx "version = \"$VERSION\"" Cargo.toml
++cargo build --release --locked
++./install.sh "$PKG"
++'''
++
++[hooks]
++post_install = '''
++command -v update-desktop-database >/dev/null && update-desktop-database -q "$LPKG_ROOT/usr/share/applications" || true
++command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$LPKG_ROOT/usr/share/icons/hicolor" || true
++# Remembers what is copied, from the next login.
++systemctl --root="$LPKG_ROOT" --global enable ai-clipboard.service
++'''
++pre_remove = '''
++systemctl --root="$LPKG_ROOT" --global disable ai-clipboard.service || true
++'''
+diff --git a/recipes/tesseract/recipe.toml b/recipes/tesseract/recipe.toml
+new file mode 100644
+index 0000000..b9bd09e
+--- /dev/null
++++ b/recipes/tesseract/recipe.toml
+@@ -0,0 +1,55 @@
++# Tesseract reads the text in pictures, for ai-screenshot and ai-viewer
++# (recipes/lfs-programs), with Swedish and English. Not in BLFS. Tag 5.5.6 is
++# an annotated tag; this is its commit:
++#   git ls-remote https://github.com/tesseract-ocr/tesseract 'refs/tags/5.5.6^{}'
++# The language files are the fast ones, from tessdata_fast at its newest
++# commit (2026-12-22). More languages: put them in /usr/share/tessdata.
++
++[package]
++name = "tesseract"
++version = "5.5.6"
++description = "Reads the text in pictures (OCR), with Swedish and English"
++
++[[source]]
++git = "https://github.com/tesseract-ocr/tesseract"
++commit = "fd17c671c51d6f752f5497345b8cd789297042a6"
++
++[[source]]
++url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/swe.traineddata"
++filename = "{name}-{version}-swe.traineddata"
++sha256 = "f7304988d41f833efebcc2d529df54b1903ecebbc3da1faabd19a0fddd4fe586"
++
++[[source]]
++url = "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/87416418657359cb625c412a48b6e1d6d41c29bd/eng.traineddata"
++filename = "{name}-{version}-eng.traineddata"
++sha256 = "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"
++
++[upstream]
++git = "https://github.com/tesseract-ocr/tesseract"
++
++[depends]
++build = ["cmake", "leptonica"]
++run = ["leptonica"]
++
++[build]
++# No OpenMP: with it the threads wait for each other on small pictures, and
++# reading takes many times longer.
++# CMake, unlike configure, does not tell it where the languages are.
++script = '''
++cmake -B build -D CMAKE_BUILD_TYPE=Release   \
++               -D CMAKE_CXX_FLAGS="${CXXFLAGS:-} -DTESSDATA_PREFIX=\\\"/usr/share\\\"" \
++               -D CMAKE_INSTALL_PREFIX=/usr  \
++               -D CMAKE_INSTALL_LIBDIR=lib   \
++               -D BUILD_SHARED_LIBS=ON       \
++               -D BUILD_TRAINING_TOOLS=OFF   \
++               -D OPENMP_BUILD=OFF           \
++               -D DISABLE_ARCHIVE=ON         \
++               -D DISABLE_CURL=ON            \
++               -D DISABLE_TIFF=ON
++cmake --build build -j"$(nproc)"
++DESTDIR="$PKG" cmake --install build
++for lang in swe eng; do
++    install -Dm644 "$SRC/$NAME-$VERSION-$lang.traineddata" "$PKG/usr/share/tessdata/$lang.traineddata"
++done
++install -Dm644 LICENSE "$PKG/usr/share/licenses/tesseract/LICENSE"
++'''
+diff --git a/tools/cosmic/gen-recipes.py b/tools/cosmic/gen-recipes.py
+index a9879fc..80f03f9 100755
+--- a/tools/cosmic/gen-recipes.py
++++ b/tools/cosmic/gen-recipes.py
+@@ -91,6 +91,15 @@ make install DESTDIR="$PKG" prefix=/usr
+ wings="$PKG/usr/share/cosmic/com.system76.CosmicPanel.Panel/v1/plugins_wings"
+ sed -i 's/"com.system76.CosmicAppletNotifications"/"lfs.ainative.CosmicAppletAi", &/' "$wings"
+ grep -q '"lfs.ainative.CosmicAppletAi", "com.system76.CosmicAppletNotifications"' "$wings"
++""",
++    # PrintScreen and the media keys go to our own programs
++    # (recipes/lfs-programs). playerctl, which COSMIC calls, is not in LFS.
++    # Without ai-screenshot PrintScreen still opens cosmic-screenshot.
++    "cosmic-settings-daemon": JUST_RUST + """\
++keys="$PKG/usr/share/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"
++sed -i -e 's/"playerctl \\(play-pause\\|next\\|previous\\)"/"ai-music key \\1"/' \\
++       -e 's/"cosmic-screenshot"/"command -v ai-screenshot >\\/dev\\/null \\&\\& exec ai-screenshot; cosmic-screenshot"/' "$keys"
++[ "$(grep -c 'ai-music key\\|exec ai-screenshot' "$keys")" = 4 ]
+ """,
+     "pop-launcher": """\
+ just build-release --locked
+diff --git a/tools/cosmic/install-all.sh b/tools/cosmic/install-all.sh
+index 907491c..9a8ac8c 100755
+--- a/tools/cosmic/install-all.sh
++++ b/tools/cosmic/install-all.sh
+@@ -2,8 +2,9 @@
+ # Build and install the COSMIC desktop with lpkg: just and greetd first, then
+ # every component cosmic-desktop depends on, then cosmic-desktop itself, and
+ # last the desktop's own programs (the AI agent's panel applet, the system
+-# panel ai-monitor and Kladd, with Swedish and English spelling
+-# dictionaries), and the app store ai-store when Flatpak is installed.
++# panel ai-monitor, Kladd with Swedish and English spelling dictionaries, and
++# lfs-programs: calculator, pictures, screenshots, clipboard history and
++# music), and the app store ai-store when Flatpak is installed.
+ # Already installed packages at the recipe's version are skipped, so the
+ # script can be rerun after a failure.
+ #
+@@ -48,7 +49,7 @@ export LPKG_SNAPSHOT=0
+ store=""
+ [ -n "$(installed_version flatpak)" ] && store=ai-store
+ 
+-for pkg in just greetd $components cosmic-desktop cosmic-applet-ai ai-monitor kladd hunspell-dicts $store; do
++for pkg in just greetd $components cosmic-desktop cosmic-applet-ai ai-monitor kladd hunspell-dicts leptonica tesseract lfs-programs $store; do
+     if [ "$(installed_version "$pkg")" = "$(recipe_version "$pkg")" ]; then
+         echo "== $pkg: already installed"
+         continue
+-- 
+2.43.0
+
