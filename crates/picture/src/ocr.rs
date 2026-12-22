@@ -54,10 +54,11 @@ fn prepared(image: &RgbaImage) -> (GrayImage, u32) {
     (gray, k)
 }
 
-/// Swedish and English, or what there is of them.
+/// The Swedish model alone when it is there: it reads English just as well.
+/// Together with the English one it loses the dots of å, ä and ö.
 fn languages(all: &str) -> String {
-    let have: Vec<&str> = ["swe", "eng"].into_iter().filter(|l| all.lines().any(|x| x.trim() == *l)).collect();
-    if have.is_empty() { "eng".into() } else { have.join("+") }
+    let there = |l: &str| all.lines().any(|x| x.trim() == l);
+    if there("swe") { "swe" } else { "eng" }.into()
 }
 
 /// All words, in the order they are read. Takes a second or more.
@@ -243,7 +244,7 @@ mod tests {
 
     #[test]
     fn which_languages() {
-        assert_eq!(languages("List of available languages (3):\neng\nosd\nswe\n"), "swe+eng");
+        assert_eq!(languages("List of available languages (3):\neng\nosd\nswe\n"), "swe");
         assert_eq!(languages("eng\n"), "eng");
         assert_eq!(languages(""), "eng");
     }

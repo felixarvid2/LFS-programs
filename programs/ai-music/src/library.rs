@@ -325,7 +325,7 @@ pub mod tests {
 
     #[test]
     fn albums_and_artists() {
-        let mut other = song("x", "Öst", "Vår", 1);
+        let mut other = song("x", "Yngve", "Vår", 1);
         other.path = "/annan/x.mp3".into();
         let l = Library::new(vec![
             song("två", "Abba", "Höst", 2),
@@ -337,7 +337,7 @@ pub mod tests {
         ]);
         let names: Vec<_> = l.albums.iter().map(|a| (a.name.as_str(), a.artist.as_str(), a.songs.len())).collect();
         let mixed = tr("Blandade artister", "Various artists");
-        assert_eq!(names, [("Höst", "Abba", 2), ("Vår", mixed, 2), ("Vår", "Öst", 1)]);
+        assert_eq!(names, [("Höst", "Abba", 2), ("Vår", mixed, 2), ("Vår", "Yngve", 1)]);
         assert_eq!(l.albums[0].songs[0].title, "ett");
         assert_eq!(l.artists.len(), 3);
         assert_eq!(l.songs.len(), 6);

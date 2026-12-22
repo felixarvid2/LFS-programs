@@ -47,8 +47,6 @@ const LIST: &str = "list";
 /// A line with a song, and what is written below the cover of an album.
 const LINE: f32 = 56.0;
 const BELOW: f32 = 60.0;
-/// The part with the cover at the top of an album's page.
-const TOP: f32 = 204.0;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Page {
@@ -477,7 +475,7 @@ impl Music {
         let columns = ((wide + GAP) / (168.0 + GAP)).floor().max(2.0) as usize;
         let side = ((wide - GAP * (columns - 1) as f32) / columns as f32).floor();
         let rows = self.shown.len().div_ceil(columns);
-        self.lines(top.map(|(e, h)| (e.into(), h)), rows, side + BELOW, size, move |r| {
+        self.lines(top, rows, side + BELOW, size, move |r| {
             let mut line = row![].spacing(GAP);
             for i in self.shown.iter().skip(r * columns).take(columns) {
                 let a = &self.library.albums[*i];
@@ -604,7 +602,7 @@ impl Music {
                 .spacing(6)
                 .width(Length::Fill);
                 let top = row![self.cover(a.cover, side), words].spacing(24).align_y(Alignment::Center);
-                self.lines(Some((top.into(), TOP)), a.songs.len(), LINE, size, move |i| {
+                self.lines(Some((top.into(), side.max(140.0) + 24.0)), a.songs.len(), LINE, size, move |i| {
                     self.song_line(i, &a.songs[i], wide)
                 })
             }

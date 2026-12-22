@@ -186,7 +186,7 @@ impl Iterator for Feed {
 
     fn next(&mut self) -> Option<f32> {
         // Always between a right and a left sample, so that they never change places.
-        if self.given % 512 == 0 {
+        if self.given.is_multiple_of(512) {
             self.look();
         }
         self.given += 1;

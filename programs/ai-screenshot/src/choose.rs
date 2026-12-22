@@ -79,6 +79,8 @@ pub fn run(screens: Vec<Screen>, mode: Mode, then: Option<Then>) -> (Option<Rgba
     CHOSEN.lock().map(|mut c| (c.0.take(), c.1)).unwrap_or_default()
 }
 
+// The large one comes once for every screen.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Message {
     Output(OutputEvent, WlOutput),

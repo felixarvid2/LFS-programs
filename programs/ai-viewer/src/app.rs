@@ -662,7 +662,7 @@ impl cosmic::Application for Viewer {
 
     fn style(&self) -> Option<cosmic::iced::theme::Style> {
         // Nothing but the picture when it fills the screen.
-        self.full.then(|| cosmic::iced::theme::Style {
+        self.full.then_some(cosmic::iced::theme::Style {
             background_color: cosmic::iced::Color::BLACK,
             text_color: cosmic::iced::Color::WHITE,
             icon_color: cosmic::iced::Color::WHITE,
