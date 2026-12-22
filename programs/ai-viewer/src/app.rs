@@ -718,6 +718,13 @@ impl Viewer {
                 _ => Task::none(),
             };
         }
+        // The last thing that was done was to throw a picture away.
+        if self.thrown.is_some()
+            && !self.editor.can_undo()
+            && matches!(key, Key::Character(c) if with.control() && c.eq_ignore_ascii_case("z"))
+        {
+            return self.update(Message::Back);
+        }
         if self.shown()
             && let Some(m) = self.editor.key(key, with)
         {

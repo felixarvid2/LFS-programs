@@ -74,6 +74,9 @@ pub fn read(image: &RgbaImage) -> Result<Vec<Word>, String> {
     let (gray, k) = prepared(image);
     let mut child = Command::new("tesseract")
         .args(["stdin", "stdout", "-l", &languages, "--psm", "3", "--dpi", "200", "-c", "tessedit_create_tsv=1"])
+        // Its threads wait for each other more than they work: with four of
+        // them a page took 6 seconds, with one 0.4.
+        .env("OMP_THREAD_LIMIT", "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

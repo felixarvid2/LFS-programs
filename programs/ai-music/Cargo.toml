@@ -1,0 +1,23 @@
+[package]
+name = "ai-music"
+description = "Music player for the files in the music folder"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ai-shared.workspace = true
+futures.workspace = true
+image.workspace = true
+libcosmic.workspace = true
+# Titles, albums and covers.
+lofty = "0.24"
+mpris-server = "0.11"
+# The sound card, through ALSA (PipeWire).
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
+serde.workspace = true
+serde_json.workspace = true
+# Everything common except Opus, which is an adapter of its own.
+symphonia = { version = "0.6", features = ["all"] }
+symphonia-adapter-libopus = "0.3"
+tokio.workspace = true
