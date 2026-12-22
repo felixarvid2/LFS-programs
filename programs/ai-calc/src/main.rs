@@ -4,7 +4,9 @@
 //!     ai-calc                       the window
 //!     ai-calc convert               the window, on the page with units
 //!     ai-calc 5 mil i km            writes the answer
-//!     ai-calc-launcher              the plugin (a link to ai-calc)
+//!     ai-calc --launcher 20 usd     the answer, what to copy and the day of the
+//!                                   rates on a line each, for ai-launcher
+//!     ai-calc-launcher              pop-launcher's plugin (a link to ai-calc)
 
 mod app;
 mod engine;
@@ -33,7 +35,8 @@ fn main() {
         None => window(false),
         Some("convert") if args.len() == 1 => window(true),
         Some("-h" | "--help") => println!("usage: ai-calc [convert | CALCULATION]"),
-        _ => std::process::exit(line(&args.join(" "))),
+        Some("--launcher") => std::process::exit(line(&args[1..].join(" "), true)),
+        _ => std::process::exit(line(&args.join(" "), false)),
     }
 }
 
@@ -48,7 +51,7 @@ fn window(convert: bool) {
 }
 
 /// On the command line: the answer, or why there is none.
-fn line(what: &str) -> i32 {
+fn line(what: &str, launcher: bool) -> i32 {
     let ask = |r: &rates::Saved| engine::Engine::new(sv(), r.rates.clone(), Duration::from_secs(5)).answer(what);
     let mut saved = rates::saved();
     let mut answer = ask(&saved);
@@ -65,6 +68,9 @@ fn line(what: &str) -> i32 {
     let why = match answer {
         Ok(a) => {
             println!("{}", a.text);
+            if launcher {
+                println!("{}\n{}", a.plain, if a.money { saved.day.as_str() } else { "" });
+            }
             return 0;
         }
         Err(engine::Problem::Nothing) => tr("Det gick inte att förstå.", "That could not be understood.").to_string(),
