@@ -5,7 +5,8 @@
 #   sudo ./install.sh                 into /
 #   ./install.sh "$PKG"               into a package
 #
-# --unproved: this compiler has no prover, so the code is checked as it runs, as in Rust.
+# --unproved: this compiler has no prover. Numbers and indices are checked as the program runs, but
+# Rattle makes no guarantees for such a build.
 set -euo pipefail
 export LC_ALL=C
 rattle=$(realpath "${1:-/usr/lib/rattle}")

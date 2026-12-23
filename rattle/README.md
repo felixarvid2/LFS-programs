@@ -4,7 +4,7 @@
 
 **Värt att veta om Rattle:** det är en forskningsversion som Anthropic inte underhåller eller har säkerhetsgranskat. Det finns inga färdiga binärer, så kompilatorn byggs här från källkod, låst till en commit.
 
-**Kalendern är inte bevisad.** Kompilatorn byggs utan bevisdelen, som behöver 32 GB minne och flera timmar till. Räkning och index kontrolleras i stället medan programmet kör, som i Rust.
+**Kalendern är inte bevisad.** Kompilatorn byggs utan bevisdelen, som behöver 32 GB minne och flera timmar till. Räkning och index kontrolleras i stället medan programmet kör. Rattle lämnar inga garantier för sådana byggen: enligt [dess dokumentation](https://github.com/anthropics/rattle/blob/main/rattle/docs/THREAT_MODEL_DETAILS.md#safe-code-can-corrupt-memory-in-an-unproved-build) kan även kod utan `unsafe` skriva fel i minnet i ovanliga fall.
 
 ## Installera
 
