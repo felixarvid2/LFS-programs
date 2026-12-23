@@ -1,0 +1,56 @@
+# Rattle: Anthropic's Rust-like language, which ai-calendar is written in.
+# https://github.com/anthropics/rattle
+#
+# This is the first of the compiler's five stages, with the standard library:
+# rattle/toolchain.sh in LFS-programs says what that leaves out. Only builds
+# need it, so `lpkg remove rattle` is fine once ai-calendar is installed.
+#
+# Rattle has no releases, so the commit is the version: the one that
+# ai-calendar was written and tested with (2026-12-17). It is a research
+# preview that Anthropic doesn't maintain, so there may be no newer.
+#
+# The compiler is first built by AnTT, a proof assistant in Rust that needs
+# the nightly toolchain of 2026-08-15. It is unpacked for the build only.
+# Checksums: from the .sha256 files at static.rust-lang.org (2026-12-23).
+
+[package]
+name = "rattle"
+version = "20261217"
+description = "Compiler for the Rattle language, without its prover"
+
+[[source]]
+git = "https://github.com/anthropics/rattle"
+commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+
+[[source]]
+git = "https://github.com/felixarvid2/LFS-programs"
+commit = "e18bb9192f495cb1e0034f53a9c7cd90037bb33c"
+
+[[source]]
+url = "https://static.rust-lang.org/dist/2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz"
+filename = "rustc-nightly-2026-08-15.tar.xz"
+sha256 = "e103cd8488a6460db6df4b4ff091ecab7bd202e396205c49cf30312fda0786a2"
+
+[[source]]
+url = "https://static.rust-lang.org/dist/2026-08-15/cargo-nightly-x86_64-unknown-linux-gnu.tar.xz"
+filename = "cargo-nightly-2026-08-15.tar.xz"
+sha256 = "cfdcb2028e4510dafc89269d917b8c5e3ae4d2610b4f090ea62b0232a8d9aea6"
+
+[[source]]
+url = "https://static.rust-lang.org/dist/2026-08-15/rust-std-nightly-x86_64-unknown-linux-gnu.tar.xz"
+filename = "rust-std-gnu-nightly-2026-08-15.tar.xz"
+sha256 = "d4a2894d7a6b8728c504edbbb3d55e5fa04cb3f2a9984940cf0185d61104166d"
+
+[[source]]
+url = "https://static.rust-lang.org/dist/2026-08-15/rust-std-nightly-x86_64-unknown-linux-musl.tar.xz"
+filename = "rust-std-musl-nightly-2026-08-15.tar.xz"
+sha256 = "278c7b8389a8f20e1d77adf49ccfc01bc42c51b8da340ef1546927ade97b8401"
+
+[build]
+script = '''
+for part in {rustc,cargo,rust-std}-nightly-x86_64-unknown-linux-*/; do
+    "$part/install.sh" --prefix="$SRC/rust" --disable-ldconfig --without=rust-docs
+done
+export PATH="$SRC/rust/bin:$PATH" CARGO_HOME="$SRC/cargo"
+LFS-programs/rattle/toolchain.sh rattle "$PKG/usr/lib/rattle"
+'''
