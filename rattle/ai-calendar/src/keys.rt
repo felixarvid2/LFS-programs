@@ -1,0 +1,146 @@
+//! What a key means in the user's own layout, by libxkbcommon. Dead keys work too.
+
+use crate::ffi;
+use crate::os::c_text;
+use std::ffi::{c_char, c_void};
+use std::ptr;
+
+pub const BACKSPACE: u32 = 0xff08;
+pub const TAB: u32 = 0xff09;
+pub const ENTER: u32 = 0xff0d;
+pub const ESCAPE: u32 = 0xff1b;
+pub const HOME: u32 = 0xff50;
+pub const LEFT: u32 = 0xff51;
+pub const UP: u32 = 0xff52;
+pub const RIGHT: u32 = 0xff53;
+pub const DOWN: u32 = 0xff54;
+pub const PAGE_UP: u32 = 0xff55;
+pub const PAGE_DOWN: u32 = 0xff56;
+pub const END: u32 = 0xff57;
+pub const KEYPAD_ENTER: u32 = 0xff8d;
+pub const DELETE: u32 = 0xffff;
+pub const BACK_TAB: u32 = 0xfe20;
+
+#[derive(Clone)]
+pub struct Key {
+    pub sym: u32,
+    pub text: String,
+    pub ctrl: bool,
+    pub shift: bool,
+}
+
+/// All of these belong to libxkbcommon, and are null when there are none.
+pub struct Keyboard {
+    context: *mut c_void,
+    keymap: *mut c_void,
+    state: *mut c_void,
+    compose: *mut c_void,
+}
+
+impl Keyboard {
+    pub fn new() -> Keyboard {
+        let mut locale = "C".to_string();
+        for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+            match std::env::var(name) {
+                Ok(value) if !value.is_empty() => {
+                    locale = value;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let locale = c_text(&locale);
+        unsafe {
+            let context = ffi::xkb_context_new(0);
+            let mut compose = ptr::null_mut::<c_void>();
+            if !context.is_null() {
+                let table = ffi::xkb_compose_table_new_from_locale(context, locale.as_ptr() as *const c_char, 0);
+                if !table.is_null() {
+                    compose = ffi::xkb_compose_state_new(table, 0);
+                }
+            }
+            Keyboard { context, keymap: ptr::null_mut::<c_void>(), state: ptr::null_mut::<c_void>(), compose }
+        }
+    }
+
+    pub fn set_keymap(&mut self, text: &[u8]) {
+        if self.context.is_null() {
+            return;
+        }
+        // It has to end with a zero.
+        let mut text: Vec<u8> = text.iter().copied().take_while(|b| *b != 0).collect();
+        text.push(0);
+        unsafe {
+            let keymap = ffi::xkb_keymap_new_from_string(self.context, text.as_ptr() as *const c_char, 1, 0);
+            if keymap.is_null() {
+                return;
+            }
+            if !self.state.is_null() {
+                ffi::xkb_state_unref(self.state);
+            }
+            if !self.keymap.is_null() {
+                ffi::xkb_keymap_unref(self.keymap);
+            }
+            self.keymap = keymap;
+            self.state = ffi::xkb_state_new(keymap);
+        }
+    }
+
+    pub fn set_modifiers(&mut self, pressed: u32, latched: u32, locked: u32, group: u32) {
+        if !self.state.is_null() {
+            unsafe {
+                ffi::xkb_state_update_mask(self.state, pressed, latched, locked, 0, 0, group);
+            }
+        }
+    }
+
+    pub fn repeats(&self, code: u32) -> bool {
+        !self.keymap.is_null() && unsafe { ffi::xkb_keymap_key_repeats(self.keymap, code + 8) } == 1
+    }
+
+    fn is_active(&self, name: &str) -> bool {
+        let name = c_text(name);
+        // 8: whatever makes the modifier count.
+        unsafe { ffi::xkb_state_mod_name_is_active(self.state, name.as_ptr() as *const c_char, 8) == 1 }
+    }
+
+    /// None while a dead key waits for the next letter.
+    pub fn press(&mut self, code: u32) -> Option<Key> {
+        if self.state.is_null() {
+            return None;
+        }
+        let sym = unsafe { ffi::xkb_state_key_get_one_sym(self.state, code + 8) };
+        let (ctrl, shift) = (self.is_active("Control"), self.is_active("Shift"));
+        let other = self.is_active("Mod4") || self.is_active("Mod1");
+        let mut buffer = [0u8; 64];
+        let mut len = 0;
+        let mut composed = false;
+        if !self.compose.is_null() {
+            unsafe {
+                ffi::xkb_compose_state_feed(self.compose, sym);
+                match ffi::xkb_compose_state_get_status(self.compose) {
+                    1 => return None,
+                    2 => {
+                        composed = true;
+                        len = ffi::xkb_compose_state_get_utf8(self.compose, buffer.as_mut_ptr(), buffer.len()) + 1;
+                        ffi::xkb_compose_state_reset(self.compose);
+                    }
+                    3 => {
+                        ffi::xkb_compose_state_reset(self.compose);
+                        return None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !composed {
+            len = unsafe { ffi::xkb_keysym_to_utf8(sym, buffer.as_mut_ptr(), buffer.len()) };
+        }
+        let mut text = String::new();
+        if len > 1 && len as usize <= buffer.len() && !ctrl && !other {
+            let bytes = &buffer[..len as usize - 1];
+            text = String::from_utf8_lossy(bytes).chars().filter(|c| !c.is_control()).collect();
+        }
+        Some(Key { sym, text, ctrl, shift })
+    }
+}

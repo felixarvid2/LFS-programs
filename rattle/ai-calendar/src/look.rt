@@ -1,0 +1,106 @@
+//! Colors and the font, from COSMIC's own settings.
+
+use crate::paint::{Color, rgb};
+use crate::store::home;
+use std::path::PathBuf;
+
+pub struct Look {
+    pub dark: bool,
+    pub back: Color,
+    pub card: Color,
+    pub raised: Color,
+    pub button: Color,
+    pub text: Color,
+    pub dim: Color,
+    pub line: Color,
+    pub accent: Color,
+    pub on_accent: Color,
+    pub red: Color,
+    pub events: [Color; 6],
+    pub font: String,
+}
+
+fn setting(part: &str, key: &str) -> Option<String> {
+    let user = match std::env::var("XDG_CONFIG_HOME") {
+        Ok(folder) if folder.starts_with('/') => PathBuf::from(folder),
+        _ => home().join(".config"),
+    };
+    for root in [user, PathBuf::from("/usr/share")] {
+        let path = root.join("cosmic").join(part).join("v1").join(key);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            return Some(text);
+        }
+    }
+    None
+}
+
+/// The first color in COSMIC's notation: `base: (red: 0.1, green: 0.2, blue: 0.3, alpha: 1.0)`.
+fn color(text: &str) -> Option<Color> {
+    let rest = &text[text.find("base:")?..];
+    let part = |name: &str| -> Option<f64> {
+        let after = rest.split_once(name)?.1;
+        let number: String = after.trim_start().chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        number.parse::<f64>().ok().filter(|n| *n >= 0.0 && *n <= 1.0)
+    };
+    Some(Color { r: part("red:")?, g: part("green:")?, b: part("blue:")?, a: 1.0 })
+}
+
+impl Look {
+    pub fn read() -> Look {
+        let dark = setting("com.system76.CosmicTheme.Mode", "is_dark").map(|t| t.trim() != "false").unwrap_or(true);
+        let theme = if dark { "com.system76.CosmicTheme.Dark" } else { "com.system76.CosmicTheme.Light" };
+        let of = |key: &str| setting(theme, key).and_then(|t| color(&t));
+        let accent = of("accent").unwrap_or(if dark { rgb(0x63d0df) } else { rgb(0x00525a) });
+        let font = setting("com.system76.CosmicTk", "interface_font")
+            .and_then(|t| t.split_once("family:").and_then(|p| p.1.split('"').nth(1).map(|f| f.to_string())))
+            .filter(|f| !f.is_empty())
+            .unwrap_or_else(|| "Open Sans".to_string());
+        let on_accent = if accent.is_light() { rgb(0x000000) } else { rgb(0xffffff) };
+        if dark {
+            Look {
+                dark,
+                back: of("background").unwrap_or(rgb(0x1b1b1b)),
+                card: of("primary").unwrap_or(rgb(0x272727)),
+                raised: rgb(0x2f2f2f),
+                button: rgb(0x3c3c3c),
+                text: rgb(0xe4e4e4),
+                dim: rgb(0xa2a2a2),
+                line: rgb(0x3a3a3a),
+                accent,
+                on_accent,
+                red: rgb(0xffa09a),
+                events: [accent, rgb(0x7fb2ff), rgb(0x92cf9c), rgb(0xffad5c), rgb(0xff8f87), rgb(0xcba6f7)],
+                font,
+            }
+        } else {
+            Look {
+                dark,
+                back: of("background").unwrap_or(rgb(0xd7d7d7)),
+                card: of("primary").unwrap_or(rgb(0xe6e6e6)),
+                raised: rgb(0xf4f4f4),
+                button: rgb(0xc9c9c9),
+                text: rgb(0x1c1c1c),
+                dim: rgb(0x565656),
+                line: rgb(0xc4c4c4),
+                accent,
+                on_accent,
+                red: rgb(0x9c1c1c),
+                events: [accent, rgb(0x1d56b0), rgb(0x1c6b2c), rgb(0x8a4a00), rgb(0xa02323), rgb(0x6b3fa8)],
+                font,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_color() {
+        let c = color("(\n base: (\n red: 0.5,\n green: 0.25,\n blue: 1.0,\n alpha: 1.0,\n ),\n hover: (red: 0.9)").unwrap();
+        assert!(c.r == 0.5 && c.g == 0.25 && c.b == 1.0);
+        assert!(color("(hover: (red: 1.0))").is_none());
+        assert!(color("base: (red: 7.0, green: 0.1, blue: 0.1)").is_none());
+    }
+}

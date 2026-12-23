@@ -1,0 +1,879 @@
+//! How the window looks. Each part is drawn anew each time, and says where it can be clicked.
+
+use crate::app::{Act, App, FieldBox, Hit, Panel, View};
+use crate::chat::{Answer, Entry};
+use crate::event::{DAY, clock_text};
+use crate::form::{Field, Form};
+use crate::paint::{Color, Font, Icon, Paint, Rect, rect, rgb};
+use crate::suggest::REPEATS;
+
+/// The height of an hour in the week.
+pub const HOUR: f64 = 48.0;
+const HEADER: f64 = 52.0;
+const PANEL: f64 = 336.0;
+const GAP: f64 = 8.0;
+const CORNER: f64 = 12.0;
+const PAD: f64 = 10.0;
+
+fn font(size: f64, weight: i32, color: Color) -> Font {
+    Font { size, weight, color }
+}
+
+/// The byte in a text field that a click lands before.
+pub fn index_at(text: &str, family: &str, width: f64, x: f64, y: f64) -> usize {
+    // One pixel is enough to have a surface to measure on.
+    let mut pixels = [0u32; 1];
+    let paint = Paint::new(pixels.as_mut_ptr() as *mut u8, 1, 1, 1.0, family);
+    let index = paint.index_at(text, font(14.0, 400, rgb(0)), width, x, y);
+    drop(paint);
+    index
+}
+
+impl App {
+    fn on(&mut self, area: Rect, act: Act) {
+        self.hits.push(Hit { area, act });
+    }
+
+    fn round_button(&mut self, p: &Paint, area: Rect, icon: Icon, act: Act, color: Color) {
+        if self.is_over(area) {
+            p.fill(area, area.h / 2.0, self.look.button);
+        }
+        p.icon(icon, area, 16.0, color);
+        self.on(area, act);
+    }
+
+    /// A button as wide as its text. Gives where it ends.
+    fn button(&mut self, p: &Paint, x: f64, y: f64, text: &str, act: Act, strong: bool) -> f64 {
+        let (back, front) = if strong { (self.look.accent, self.look.on_accent) } else { (self.look.button, self.look.text) };
+        let f = font(14.0, if strong { 600 } else { 400 }, front);
+        let (w, _) = p.measure(text, f, 0.0, 1);
+        let area = rect(x, y, w + 28.0, 32.0);
+        let back = if self.is_over(area) { back.alpha(0.82) } else { back };
+        p.fill(area, 16.0, back);
+        p.centered(text, f, rect(x, y, w + 28.0, 32.0));
+        self.on(area, act);
+        x + w + 28.0
+    }
+
+    /// Small choices side by side, on as many rows as they need. Gives where they end.
+    fn choices(&mut self, p: &Paint, x: f64, y: f64, width: f64, all: Vec<(String, bool, Act)>) -> f64 {
+        let (mut at, mut top) = (x, y);
+        for (text, chosen, act) in all {
+            let (back, front) = if chosen { (self.look.accent, self.look.on_accent) } else { (self.look.button, self.look.text) };
+            let f = font(12.5, if chosen { 600 } else { 400 }, front);
+            let w = p.measure(&text, f, 0.0, 1).0 + 20.0;
+            if at + w > x + width && at > x {
+                at = x;
+                top += 32.0;
+            }
+            let area = rect(at, top, w, 26.0);
+            p.fill(area, 13.0, if self.is_over(area) && !chosen { back.alpha(0.75) } else { back });
+            p.centered(&text, f, area);
+            self.on(area, act);
+            at += w + 6.0;
+        }
+        top + 26.0
+    }
+
+    /// A text field. `many` lines wrap in it. Gives where it ends.
+    fn field(&mut self, p: &Paint, area: Rect, field: Field, hint: &str, many: bool) -> f64 {
+        let (text, at) = match (field, &self.form) {
+            (Field::Ask, _) => (self.ask.text.clone(), self.ask.at),
+            (_, Some(form)) => {
+                let line = match field {
+                    Field::Title | Field::Ask => &form.title,
+                    Field::Day => &form.day,
+                    Field::Clock => &form.clock,
+                    Field::EndDay => &form.end_day,
+                    Field::EndClock => &form.end_clock,
+                    Field::Place => &form.place,
+                    Field::Notes => &form.notes,
+                };
+                (line.text.clone(), line.at)
+            }
+            _ => return area.y,
+        };
+        let focused = self.focus == Some(field);
+        let f = font(14.0, 400, self.look.text);
+        let inner = area.w - 24.0;
+        let width = if many { inner } else { 0.0 };
+        let (tw, th) = p.measure(if text.is_empty() { hint } else { &text }, f, width, 0);
+        let area = if many { rect(area.x, area.y, area.w, area.h.max(th + 16.0)) } else { area };
+        p.fill(area, 8.0, self.look.back);
+        p.frame(area, 8.0, if focused { 2.0 } else { 1.0 }, if focused { self.look.accent } else { self.look.line });
+        self.on(area, Act::Focus(field));
+
+        let (cx, cy, ch) = p.place_of(&text, f, width, at);
+        // A long text on one line slides, so that the cursor is seen.
+        let slide = if focused && !many { (cx - inner + 2.0).max(0.0).min((tw - inner + 2.0).max(0.0)) } else { 0.0 };
+        let y = if many { area.y + 8.0 } else { area.y + (area.h - th) / 2.0 };
+        let x = area.x + 12.0 - slide;
+        p.clip(rect(area.x + 8.0, area.y, area.w - 16.0, area.h), 0.0);
+        if text.is_empty() {
+            p.text(hint, font(14.0, 400, self.look.dim), x, y, width, 0);
+        } else {
+            p.text(&text, f, x, y, width, 0);
+        }
+        if focused {
+            p.fill(rect(x + cx, y + cy + 1.0, 1.5, ch - 2.0), 0.0, self.look.accent);
+        }
+        p.unclip();
+        self.boxes.push(FieldBox { field, area: rect(x, y, inner, th) });
+        area.y + area.h
+    }
+}
+
+pub fn draw(app: &mut App, p: &Paint) {
+    app.hits.clear();
+    app.boxes.clear();
+    let (w, h) = app.size;
+    let all = rect(0.0, 0.0, w, h);
+    p.fill(all, if app.square { 0.0 } else { CORNER }, app.look.back);
+    if !app.square {
+        p.frame(all, CORNER, 1.0, app.look.line);
+    }
+    app.on(rect(0.0, 0.0, w, HEADER), Act::Drag);
+    let narrow = app.is_narrow();
+    header(app, p, w);
+
+    let body = rect(GAP, HEADER, w - 2.0 * GAP, h - HEADER - GAP);
+    let panel = match (app.panel, narrow) {
+        (Panel::Hidden, _) => rect(w, HEADER, 0.0, 0.0),
+        (_, true) => body,
+        (_, false) => rect(w - GAP - PANEL, body.y, PANEL, body.h),
+    };
+    app.panel_area = panel;
+    app.week_area = rect(0.0, 0.0, 0.0, 0.0);
+    if !(narrow && panel.w > 0.0) {
+        let calendar = if panel.w > 0.0 { rect(body.x, body.y, body.w - PANEL - GAP, body.h) } else { body };
+        match app.view {
+            View::Month => month(app, p, calendar),
+            View::Week => week(app, p, calendar),
+        }
+    }
+    if panel.w > 0.0 {
+        p.fill(panel, CORNER, app.look.card);
+        app.on(panel, Act::Nothing);
+        match app.panel {
+            Panel::Form => form(app, p, panel),
+            Panel::Agent => agent(app, p, panel),
+            _ => day(app, p, panel),
+        }
+    }
+    toast(app, p, w, h);
+    if !app.square {
+        edges(app, w, h);
+    }
+}
+
+/// The window's edges, where it can be made larger or smaller.
+fn edges(app: &mut App, w: f64, h: f64) {
+    let e = 5.0;
+    let c = 12.0;
+    app.on(rect(0.0, 0.0, w, e), Act::Edge(1));
+    app.on(rect(0.0, h - e, w, e), Act::Edge(2));
+    app.on(rect(0.0, 0.0, e, h), Act::Edge(4));
+    app.on(rect(w - e, 0.0, e, h), Act::Edge(8));
+    app.on(rect(0.0, 0.0, c, e), Act::Edge(5));
+    app.on(rect(0.0, h - c, e, c), Act::Edge(6));
+    app.on(rect(w - c, 0.0, c, e), Act::Edge(9));
+    app.on(rect(w - c, h - e, c, e), Act::Edge(10));
+}
+
+fn header(app: &mut App, p: &Paint, w: f64) {
+    let words = app.words;
+    let (accent, dim) = (app.look.accent, app.look.dim);
+    let top = 10.0;
+    let mut x = 14.0;
+    if w >= 760.0 {
+        x = app.button(p, x, top, words.t("I dag", "Today"), Act::Today, false) + 8.0;
+    }
+    app.round_button(p, rect(x, top, 32.0, 32.0), Icon::Left, Act::Step(-1), accent);
+    app.round_button(p, rect(x + 34.0, top, 32.0, 32.0), Icon::Right, Act::Step(1), accent);
+    x += 76.0;
+
+    // From the right: the window's buttons, the agent, the views.
+    let mut right = w - 12.0;
+    for (icon, act) in [(Icon::Close, Act::Close), (Icon::Maximize, Act::Maximize), (Icon::Minimize, Act::Minimize)] {
+        right -= 32.0;
+        app.round_button(p, rect(right, top, 32.0, 32.0), icon, act, if app.active { accent } else { dim });
+        right -= 4.0;
+    }
+    right -= 8.0;
+    let agent = rect(right - 32.0, top, 32.0, 32.0);
+    if app.panel == Panel::Agent {
+        p.fill(agent, 16.0, accent);
+        p.icon(Icon::Agent, agent, 18.0, app.look.on_accent);
+        app.on(agent, Act::Panel(Panel::Agent));
+    } else {
+        app.round_button(p, agent, Icon::Agent, Act::Panel(Panel::Agent), accent);
+    }
+    right -= 36.0;
+    app.round_button(p, rect(right - 32.0, top, 32.0, 32.0), Icon::Plus, Act::New, accent);
+    right -= 44.0;
+    if w >= 640.0 {
+        let half = 76.0;
+        let both = rect(right - 2.0 * half, top, 2.0 * half, 32.0);
+        p.fill(both, 16.0, app.look.raised);
+        for (i, view) in [View::Month, View::Week].into_iter().enumerate() {
+            let area = rect(both.x + i as f64 * half, top, half, 32.0);
+            let chosen = app.view == view;
+            if chosen {
+                p.fill(area, 16.0, app.look.button);
+            }
+            let text = if view == View::Month { words.t("Månad", "Month") } else { words.t("Vecka", "Week") };
+            let f = font(14.0, if chosen { 600 } else { 400 }, if chosen { accent } else { app.look.text });
+            p.centered(text, f, area);
+            app.on(area, Act::View(view));
+        }
+        right = both.x - 12.0;
+    }
+
+    let d = dates::date(app.day);
+    let title = match app.view {
+        View::Month => format!("{} {}", words.month(d.month), d.year),
+        View::Week => format!("{} {}, {} {}", words.t("Vecka", "Week"), dates::week(app.day), words.month(d.month), d.year),
+    };
+    let mut letters = title.chars();
+    let title = match letters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), letters.as_str()),
+        None => title,
+    };
+    p.line(&title, font(19.0, 600, app.look.text), rect(x, top, right - x, 32.0));
+}
+
+/// An event as a small bar. `faint` is one that is over.
+fn chip(app: &mut App, p: &Paint, area: Rect, index: usize, start: i64, day: i64) {
+    let event = &app.store.events[index];
+    let color = app.look.events[event.color.min(5)];
+    let over = start + event.length() <= app.now;
+    let hover = area.has(app.mouse.0, app.mouse.1);
+    let mut text = event.title.clone();
+    if !event.all_day && start >= day * DAY && area.w >= 70.0 {
+        text = format!("{} {}", clock_text(start), text);
+    }
+    let strength = if over { 0.10 } else { 0.22 };
+    p.fill(area, 5.0, color.alpha(if hover { strength + 0.12 } else { strength }));
+    p.fill(rect(area.x, area.y, 3.0, area.h), 1.5, if over { color.alpha(0.5) } else { color });
+    let front = if over { app.look.dim } else { app.look.text };
+    p.line(&text, font(12.0, 400, front), rect(area.x + 8.0, area.y, area.w - 11.0, area.h));
+    app.on(area, Act::Open(index, start));
+}
+
+fn month(app: &mut App, p: &Paint, area: Rect) {
+    let words = app.words;
+    let d = dates::date(app.day);
+    let first = dates::number(d.year, d.month, 1);
+    let from = first - dates::weekday(first);
+    let count = dates::days_in_month(d.year, d.month);
+    let rows = (first - from + count + 6) / 7;
+    let today = app.now.div_euclid(DAY);
+
+    let side = 30.0;
+    let top = 24.0;
+    let gap = 4.0;
+    let cw = (area.w - side) / 7.0;
+    let ch = (area.h - top) / rows as f64;
+    for i in 0..7 {
+        let name = words.short_weekday(i);
+        p.centered(&name, font(12.5, 600, app.look.dim), rect(area.x + side + i as f64 * cw, area.y, cw, top));
+    }
+
+    let found = app.store.between(from * DAY, (from + rows * 7) * DAY);
+    for row in 0..rows {
+        let monday = from + row * 7;
+        let y = area.y + top + row as f64 * ch;
+        let number = format!("{}", dates::week(monday));
+        p.centered(&number, font(11.5, 400, app.look.dim), rect(area.x, y + 6.0, side - 4.0, 20.0));
+        for column in 0..7 {
+            let day = monday + column;
+            let cell = rect(area.x + side + column as f64 * cw, y, cw - gap, ch - gap);
+            let inside = day >= first && day < first + count;
+            p.fill(cell, 9.0, if inside { app.look.card } else { app.look.card.alpha(0.4) });
+            if day == app.day {
+                p.frame(cell, 9.0, 2.0, app.look.accent);
+            } else if app.is_over(cell) {
+                p.frame(cell, 9.0, 1.0, app.look.line);
+            }
+            app.on(cell, Act::Day(day));
+
+            let holiday = words.holiday(day);
+            let free = column == 6 || holiday.map(|h| h.1) == Some(true);
+            let mut color = if free { app.look.red } else { app.look.text };
+            if !inside {
+                color = color.alpha(0.45);
+            }
+            let circle = rect(cell.x + 5.0, cell.y + 4.0, 24.0, 24.0);
+            if day == today {
+                p.fill(circle, 12.0, app.look.accent);
+                color = app.look.on_accent;
+            }
+            p.centered(&format!("{}", dates::date(day).day), font(13.5, 600, color), circle);
+            if let Some((name, _)) = holiday {
+                let f = font(11.0, 400, if free { app.look.red } else { app.look.dim });
+                p.line(name, f, rect(cell.x + 33.0, cell.y + 4.0, cell.w - 38.0, 24.0));
+            }
+
+            let mine: Vec<(i64, usize)> = found
+                .iter()
+                .copied()
+                .filter(|(start, index)| {
+                    let end = start + app.store.events[*index].length().max(1);
+                    *start < (day + 1) * DAY && end > day * DAY
+                })
+                .collect();
+            let bar = 20.0;
+            let room = ((cell.h - 34.0) / (bar + 2.0)).floor().max(0.0) as usize;
+            let shown = if mine.len() > room { room.saturating_sub(1) } else { mine.len() };
+            let mut at = cell.y + 31.0;
+            for (start, index) in mine.iter().take(shown) {
+                chip(app, p, rect(cell.x + 5.0, at, cell.w - 10.0, bar), *index, *start, day);
+                at += bar + 2.0;
+            }
+            if shown < mine.len() && room > 0 {
+                let text = format!("+{} {}", mine.len() - shown, words.t("till", "more"));
+                p.line(&text, font(11.5, 400, app.look.dim), rect(cell.x + 8.0, at, cell.w - 14.0, bar));
+            } else if !mine.is_empty() && room == 0 {
+                p.fill(rect(cell.x + cell.w - 13.0, cell.y + 12.0, 7.0, 7.0), 3.5, app.look.accent);
+            }
+        }
+    }
+}
+
+fn week(app: &mut App, p: &Paint, area: Rect) {
+    let words = app.words;
+    let monday = app.day - dates::weekday(app.day);
+    let today = app.now.div_euclid(DAY);
+    let side = 46.0;
+    let cw = (area.w - side) / 7.0;
+    let found = app.store.between(monday * DAY, (monday + 7) * DAY);
+
+    // Events for whole days, and those that last a day or more, are above the hours.
+    let is_long = |app: &App, index: usize| app.store.events[index].all_day || app.store.events[index].length() >= DAY;
+    let mut most = 0;
+    for i in 0..7 {
+        let day = monday + i;
+        let head = rect(area.x + side + i as f64 * cw, area.y, cw - 4.0, 46.0);
+        app.on(head, Act::Day(day));
+        let holiday = words.holiday(day);
+        let free = i == 6 || holiday.map(|h| h.1) == Some(true);
+        if day == app.day {
+            p.fill(head, 9.0, app.look.card);
+        }
+        let color = if day == today { app.look.accent } else if free { app.look.red } else { app.look.text };
+        let text = format!("{} {}", words.short_weekday(i), dates::date(day).day);
+        p.centered(&text, font(14.0, 600, color), rect(head.x, head.y + 3.0, head.w, 22.0));
+        if let Some((name, _)) = holiday {
+            p.centered(name, font(11.0, 400, if free { app.look.red } else { app.look.dim }), rect(head.x + 3.0, head.y + 24.0, head.w - 6.0, 18.0));
+        }
+        let mut row = 0;
+        for (start, index) in found.iter().copied() {
+            let end = start + app.store.events[index].length().max(1);
+            if is_long(app, index) && start < (day + 1) * DAY && end > day * DAY && row < 4 {
+                chip(app, p, rect(head.x, area.y + 50.0 + row as f64 * 22.0, head.w, 20.0), index, start, day);
+                row += 1;
+            }
+        }
+        most = most.max(row);
+    }
+
+    let top = area.y + 50.0 + most as f64 * 22.0 + 4.0;
+    let hours = rect(area.x, top, area.w, area.y + area.h - top);
+    app.week_area = hours;
+    app.week_room = (24.0 * HOUR - hours.h).max(0.0);
+    app.week_scroll = app.week_scroll.clamp(0.0, app.week_room);
+    let zero = hours.y - app.week_scroll;
+    p.clip(hours, 0.0);
+    for i in 0..7 {
+        p.fill(rect(hours.x + side + i as f64 * cw, hours.y, cw - 4.0, hours.h), 0.0, app.look.card);
+    }
+    for hour in 0..24 {
+        let y = zero + hour as f64 * HOUR;
+        if y + HOUR < hours.y || y > hours.y + hours.h {
+            continue;
+        }
+        if hour > 0 {
+            p.fill(rect(hours.x + side, y, hours.w - side - 4.0, 1.0), 0.0, app.look.line.alpha(0.6));
+            let text = format!("{:02}:00", hour);
+            p.centered(&text, font(11.0, 400, app.look.dim), rect(hours.x, y - 8.0, side - 4.0, 16.0));
+        }
+        for i in 0..7 {
+            // Clicks land only on what is seen.
+            let cell_top = y.max(hours.y);
+            let cell = rect(hours.x + side + i as f64 * cw, cell_top, cw - 4.0, y + HOUR - cell_top);
+            if app.is_over(cell) && app.is_over(hours) {
+                p.fill(cell, 4.0, app.look.accent.alpha(0.07));
+            }
+            app.on(cell, Act::NewAt((monday + i) * DAY + hour * 60));
+        }
+    }
+    for i in 0..7 {
+        let day = monday + i;
+        let mut mine: Vec<(i64, i64, i64, usize)> = Vec::new();
+        for (start, index) in found.iter().copied() {
+            let end = start + app.store.events[index].length();
+            if !is_long(app, index) && start < (day + 1) * DAY && end.max(start + 1) > day * DAY {
+                let from = (start - day * DAY).max(0);
+                // Half an hour is the least that has room for a title.
+                let to = (end - day * DAY).max(from + 30).min(DAY);
+                mine.push((from, to, start, index));
+            }
+        }
+        for (from, to, column, columns, start, index) in side_by_side(mine) {
+            let w = (cw - 6.0) / columns as f64;
+            let block = rect(
+                hours.x + side + i as f64 * cw + 1.0 + column as f64 * w,
+                zero + from as f64 * HOUR / 60.0 + 1.0,
+                w - 1.0,
+                (to - from) as f64 * HOUR / 60.0 - 2.0,
+            );
+            let y = block.y.max(hours.y);
+            let seen = rect(block.x, y, block.w, (block.y + block.h).min(hours.y + hours.h) - y);
+            if seen.h <= 0.0 {
+                continue;
+            }
+            let event = &app.store.events[index];
+            let color = app.look.events[event.color.min(5)];
+            let over = start + event.length() <= app.now;
+            // The card's color first, so that the lines don't show through.
+            p.fill(block, 5.0, app.look.card);
+            p.fill(block, 5.0, color.alpha(if app.is_over(seen) { 0.42 } else if over { 0.14 } else { 0.28 }));
+            p.fill(rect(block.x, block.y, 3.0, block.h), 1.5, color);
+            let front = if over { app.look.dim } else { app.look.text };
+            p.clip(block, 5.0);
+            let lines = ((block.h - 6.0) / 17.0).floor().max(1.0) as i32;
+            let (_, th) = p.text(&event.title, font(12.0, 600, front), block.x + 8.0, block.y + 3.0, block.w - 11.0, lines);
+            if th + 20.0 < block.h {
+                p.text(&app.words.when(event, start), font(11.0, 400, front), block.x + 8.0, block.y + 3.0 + th, block.w - 11.0, 1);
+            }
+            p.unclip();
+            app.on(seen, Act::Open(index, start));
+        }
+        if day == today {
+            let y = zero + app.now.rem_euclid(DAY) as f64 * HOUR / 60.0;
+            p.fill(rect(hours.x + side + i as f64 * cw, y - 1.0, cw - 4.0, 2.0), 0.0, app.look.red);
+            p.fill(rect(hours.x + side + i as f64 * cw - 4.0, y - 4.0, 8.0, 8.0), 4.0, app.look.red);
+        }
+    }
+    p.unclip();
+}
+
+/// Gives events that overlap a column each: (from, to, column, columns, start, index).
+fn side_by_side(mut all: Vec<(i64, i64, i64, usize)>) -> Vec<(i64, i64, usize, usize, i64, usize)> {
+    all.sort_by_key(|e| (e.0, -e.1));
+    let mut placed: Vec<(i64, i64, usize, usize, i64, usize)> = Vec::new();
+    let mut group = 0;
+    let mut ends: Vec<i64> = Vec::new();
+    for (from, to, start, index) in all {
+        if ends.iter().all(|end| *end <= from) {
+            // Nothing before this touches it, so the columns start over.
+            let columns = ends.len();
+            for e in placed[group..].iter_mut() {
+                e.3 = columns;
+            }
+            group = placed.len();
+            ends.clear();
+        }
+        let column = match ends.iter().position(|end| *end <= from) {
+            Some(column) => {
+                ends[column] = to;
+                column
+            }
+            None => {
+                ends.push(to);
+                ends.len() - 1
+            }
+        };
+        placed.push((from, to, column, 1, start, index));
+    }
+    let columns = ends.len();
+    for e in placed[group..].iter_mut() {
+        e.3 = columns;
+    }
+    placed
+}
+
+/// The start of what scrolls in the panel, below its title.
+fn scrolled(app: &App, p: &Paint, area: Rect) -> f64 {
+    p.clip(area, 0.0);
+    area.y - app.panel_scroll
+}
+
+/// Its end. `bottom` is where the content ended.
+fn end_scrolled(app: &mut App, p: &Paint, area: Rect, bottom: f64, hits: usize) {
+    p.unclip();
+    // What is scrolled out of sight can't be clicked.
+    for hit in app.hits[hits..].iter_mut() {
+        let y = hit.area.y.max(area.y);
+        hit.area = rect(hit.area.x, y, hit.area.w, (hit.area.y + hit.area.h).min(area.y + area.h) - y);
+    }
+    let height = bottom - (area.y - app.panel_scroll);
+    app.panel_room = (height - area.h).max(0.0);
+    app.panel_scroll = app.panel_scroll.min(app.panel_room);
+    if app.panel_room > 0.0 {
+        let part = area.h / height;
+        let bar = rect(area.x + area.w - 5.0, area.y + app.panel_scroll * part, 4.0, area.h * part);
+        p.fill(bar, 2.0, app.look.dim.alpha(0.5));
+    }
+}
+
+fn day(app: &mut App, p: &Paint, area: Rect) {
+    let words = app.words;
+    let x = area.x + PAD + 4.0;
+    let w = area.w - 2.0 * PAD - 8.0;
+    let day = app.day;
+    let mut y = area.y + 14.0;
+    let name = words.day(day);
+    y += p.text(&name, font(18.0, 600, app.look.text), x, y, w - 40.0, 1).1;
+    if app.is_narrow() {
+        app.round_button(p, rect(area.x + area.w - 42.0, area.y + 10.0, 32.0, 32.0), Icon::Close, Act::Panel(Panel::Day), app.look.dim);
+    }
+    let mut under = format!("{} {}", words.t("Vecka", "Week"), dates::week(day));
+    let away = day - app.now.div_euclid(DAY);
+    let near = match away {
+        0 => words.t("i dag", "today").to_string(),
+        1 => words.t("i morgon", "tomorrow").to_string(),
+        -1 => words.t("i går", "yesterday").to_string(),
+        n if n > 0 => format!("{} {} {}", words.t("om", "in"), n, words.t("dagar", "days")),
+        n => format!("{} {}", -n, words.t("dagar sedan", "days ago")),
+    };
+    under = format!("{} · {}", under, near);
+    if let Some((name, _)) = words.holiday(day) {
+        under = format!("{} · {}", under, name);
+    }
+    y += p.text(&under, font(12.5, 400, app.look.dim), x, y, w, 2).1 + 10.0;
+
+    let bottom = area.y + area.h - 52.0;
+    app.button(p, x, bottom + 8.0, words.t("Ny händelse", "New event"), Act::New, true);
+    let list = rect(area.x + PAD, y, area.w - 2.0 * PAD, bottom - y);
+    let hits = app.hits.len();
+    let mut y = scrolled(app, p, list);
+    let found = app.store.between(day * DAY, (day + 1) * DAY);
+    if found.is_empty() {
+        p.text(words.t("Inget inplanerat", "Nothing planned"), font(14.0, 400, app.look.dim), x, y + 6.0, w, 1);
+        y += 30.0;
+    }
+    for (start, index) in found {
+        let event = app.store.events[index].clone();
+        let color = app.look.events[event.color.min(5)];
+        let inner = list.w - 28.0 - 8.0;
+        let title = font(14.5, 600, app.look.text);
+        let small = font(12.5, 400, app.look.dim);
+        let mut h = 10.0 + p.measure(&event.title, title, inner, 3).1 + 18.0 + 10.0;
+        if !event.place.is_empty() {
+            h += 18.0;
+        }
+        let notes = if event.notes.is_empty() { 0.0 } else { p.measure(&event.notes, small, inner, 4).1 + 4.0 };
+        h += notes;
+        let card = rect(list.x, y, list.w - 8.0, h);
+        p.fill(card, 10.0, if app.is_over(card) { app.look.button } else { app.look.raised });
+        p.fill(rect(card.x + 8.0, card.y + 10.0, 4.0, h - 20.0), 2.0, color);
+        let tx = card.x + 20.0;
+        let mut ty = y + 9.0;
+        ty += p.text(&event.title, title, tx, ty, inner, 3).1;
+        let when = p.line(&words.when(&event, start), small, rect(tx, ty, inner - 40.0, 18.0));
+        let mut ix = tx + when + 8.0;
+        if event.repeat.is_some() || !event.odd_rule.is_empty() {
+            p.icon(Icon::Repeat, rect(ix, ty, 14.0, 18.0), 13.0, app.look.dim);
+            ix += 18.0;
+        }
+        if event.remind.is_some() {
+            p.icon(Icon::Bell, rect(ix, ty, 14.0, 18.0), 13.0, app.look.dim);
+        }
+        ty += 18.0;
+        if !event.place.is_empty() {
+            p.icon(Icon::Place, rect(tx - 2.0, ty, 14.0, 18.0), 13.0, app.look.dim);
+            p.line(&event.place, small, rect(tx + 15.0, ty, inner - 15.0, 18.0));
+            ty += 18.0;
+        }
+        if notes > 0.0 {
+            p.text(&event.notes, small, tx, ty + 4.0, inner, 4);
+        }
+        app.on(card, Act::Open(index, start));
+        y += h + 8.0;
+    }
+    end_scrolled(app, p, list, y, hits);
+}
+
+fn form(app: &mut App, p: &Paint, area: Rect) {
+    let words = app.words;
+    let (is_new, is_series, all_day, repeat, remind, chosen_color, error, stuck) = match &app.form {
+        None => return,
+        Some(form) => (
+            form.is_new,
+            is_series(form),
+            form.all_day,
+            form.repeat,
+            form.remind,
+            form.color,
+            form.error.clone(),
+            !form.event.odd_rule.is_empty(),
+        ),
+    };
+    let x = area.x + PAD + 4.0;
+    let w = area.w - 2.0 * PAD - 8.0;
+    let small = font(12.5, 400, app.look.dim);
+    let title = if is_new { words.t("Ny händelse", "New event") } else { words.t("Ändra händelse", "Edit event") };
+    p.text(title, font(18.0, 600, app.look.text), x, area.y + 14.0, w - 36.0, 1);
+    let dim = app.look.dim;
+    app.round_button(p, rect(area.x + area.w - 42.0, area.y + 10.0, 32.0, 32.0), Icon::Close, Act::Cancel, dim);
+
+    let bottom = area.y + area.h - 52.0;
+    let end = app.button(p, x, bottom + 8.0, words.t("Spara", "Save"), Act::Save, true);
+    if !is_new {
+        if is_series {
+            let end = app.button(p, end + 8.0, bottom + 8.0, words.t("Ta bort denna", "Remove this"), Act::DeleteOne, false);
+            app.button(p, end + 8.0, bottom + 8.0, words.t("Alla", "All"), Act::Delete, false);
+        } else {
+            app.button(p, end + 8.0, bottom + 8.0, words.t("Ta bort", "Remove"), Act::Delete, false);
+        }
+    }
+
+    let list = rect(area.x + PAD, area.y + 50.0, area.w - 2.0 * PAD, bottom - area.y - 50.0);
+    let hits = app.hits.len();
+    let mut y = scrolled(app, p, list) + 2.0;
+    if !error.is_empty() {
+        y += p.text(&error, font(13.0, 600, app.look.red), x, y, w, 0).1 + 8.0;
+    }
+    y = app.field(p, rect(x, y, w, 38.0), Field::Title, words.t("Vad?", "What?"), false) + 10.0;
+
+    let row = rect(x, y, w, 26.0);
+    p.line(words.t("Hela dagen", "All day"), font(14.0, 400, app.look.text), row);
+    let switch = rect(x + w - 44.0, y + 1.0, 44.0, 24.0);
+    p.fill(switch, 12.0, if all_day { app.look.accent } else { app.look.button });
+    let knob = if all_day { switch.x + 22.0 } else { switch.x + 2.0 };
+    p.fill(rect(knob, switch.y + 2.0, 20.0, 20.0), 10.0, if all_day { app.look.on_accent } else { app.look.text });
+    app.on(row, Act::AllDay);
+    y += 34.0;
+
+    let label = 44.0;
+    let clock = 72.0;
+    let days = if all_day { w - label } else { w - label - clock - 6.0 };
+    for (name, day_field, clock_field) in
+        [(words.t("Från", "From"), Field::Day, Field::Clock), (words.t("Till", "To"), Field::EndDay, Field::EndClock)]
+    {
+        p.line(name, small, rect(x, y, label, 36.0));
+        app.field(p, rect(x + label, y, days, 36.0), day_field, "2026-12-24", false);
+        if !all_day {
+            app.field(p, rect(x + w - clock, y, clock, 36.0), clock_field, "09:00", false);
+        }
+        y += 42.0;
+    }
+    y += 4.0;
+    y = app.field(p, rect(x, y, w, 36.0), Field::Place, words.t("Plats", "Place"), false) + 8.0;
+    y = app.field(p, rect(x, y, w, 62.0), Field::Notes, words.t("Anteckningar", "Notes"), true) + 12.0;
+
+    y += p.text(words.t("Upprepa", "Repeat"), small, x, y, w, 1).1 + 4.0;
+    let mut all = Vec::new();
+    for i in 0..REPEATS {
+        all.push((words.repeat(i).to_string(), repeat == i, Act::Repeat(i)));
+    }
+    if repeat == REPEATS || stuck {
+        all.push((words.repeat(REPEATS).to_string(), repeat == REPEATS, Act::Repeat(REPEATS)));
+    }
+    y = app.choices(p, x, y, w, all) + 6.0;
+    if stuck {
+        let text = words.t(
+            "Regeln är för ovanlig för kalendern. Den sparas, men bara första gången visas.",
+            "The rule is too unusual for the calendar. It is kept, but only the first time is shown.",
+        );
+        y += p.text(text, small, x, y, w, 0).1 + 6.0;
+    } else if is_series {
+        y += p.text(words.t("Ändringar gäller hela serien.", "Changes apply to the whole series."), small, x, y, w, 0).1 + 6.0;
+    }
+    y += 6.0;
+
+    y += p.text(words.t("Påminn före", "Remind before"), small, x, y, w, 1).1 + 4.0;
+    let mut times = vec![None, Some(0), Some(10), Some(30), Some(60), Some(DAY)];
+    if !times.contains(&remind) {
+        times.push(remind);
+    }
+    let all = times.into_iter().map(|t| (words.remind(t), remind == t, Act::Remind(t))).collect();
+    y = app.choices(p, x, y, w, all) + 12.0;
+
+    for i in 0..6 {
+        let dot = rect(x + i as f64 * 34.0, y, 26.0, 26.0);
+        p.fill(dot, 13.0, app.look.events[i]);
+        if i == chosen_color {
+            p.icon(Icon::Check, dot, 16.0, if app.look.dark { rgb(0) } else { rgb(0xffffff) });
+        }
+        app.on(dot, Act::Color(i));
+    }
+    end_scrolled(app, p, list, y + 34.0, hits);
+}
+
+fn is_series(form: &Form) -> bool {
+    form.event.repeat.is_some()
+}
+
+fn agent(app: &mut App, p: &Paint, area: Rect) {
+    let words = app.words;
+    let x = area.x + PAD + 4.0;
+    let w = area.w - 2.0 * PAD - 8.0;
+    p.text(words.t("Agenten", "The agent"), font(18.0, 600, app.look.text), x, area.y + 14.0, w - 36.0, 1);
+    let dim = app.look.dim;
+    app.round_button(p, rect(area.x + area.w - 42.0, area.y + 10.0, 32.0, 32.0), Icon::Close, Act::Panel(Panel::Agent), dim);
+
+    // The field grows upwards with what is written, up to a point.
+    let writing = font(14.0, 400, app.look.text);
+    let tall = p.measure(if app.ask.text.is_empty() { "A" } else { &app.ask.text }, writing, w - 38.0 - 24.0, 0).1.min(160.0);
+    let field = rect(x, area.y + area.h - tall - 16.0 - 12.0, w - 38.0, tall + 16.0);
+    app.field(p, field, Field::Ask, words.t("Fråga om kalendern", "Ask about the calendar"), true);
+    let send = rect(x + w - 32.0, field.y + field.h - 34.0, 32.0, 32.0);
+    p.fill(send, 16.0, app.look.accent);
+    p.icon(if app.chat.busy { Icon::Stop } else { Icon::Send }, send, 16.0, app.look.on_accent);
+    app.on(send, if app.chat.busy { Act::Stop } else { Act::Send });
+
+    let list = rect(area.x + PAD, area.y + 50.0, area.w - 2.0 * PAD, field.y - area.y - 60.0);
+    if app.follow {
+        app.panel_scroll = app.panel_room;
+    }
+    let before = app.panel_room;
+    let hits = app.hits.len();
+    let mut y = scrolled(app, p, list) + 2.0;
+    if app.chat.entries.is_empty() {
+        let text = words.t(
+            "Fråga vad som händer, eller be om nya tider. Agenten föreslår, och du godkänner innan något ändras.",
+            "Ask what is going on, or ask for new times. The agent suggests, and you approve before anything changes.",
+        );
+        y += p.text(text, font(14.0, 400, app.look.text), x, y, w, 0).1 + 12.0;
+        let all: [&'static str; 3] = [
+            words.t("Vad har jag framför mig i veckan?", "What is ahead of me this week?"),
+            words.t("Hitta två lediga timmar i morgon", "Find two free hours tomorrow"),
+            words.t("Krockar något den närmaste månaden?", "Does anything clash in the next month?"),
+        ];
+        for text in all {
+            y = app.choices(p, x, y, w, vec![(text.to_string(), false, Act::Suggest(text))]) + 8.0;
+        }
+        let text = words.t(
+            "Med varje fråga skickas titel, tid och plats för händelserna från förra veckan och tre månader framåt till agentens modell. Anteckningar skickas inte.",
+            "With each question the title, time and place of the events from last week until three months ahead are sent to the agent's model. Notes are not sent.",
+        );
+        y += p.text(text, font(12.0, 400, app.look.dim), x, y + 6.0, w, 0).1 + 12.0;
+    }
+    for index in 0..app.chat.entries.len() {
+        y = entry(app, p, index, x, y, w) + 10.0;
+    }
+    let waiting = app.chat.busy && !matches!(app.chat.entries.last(), Some(Entry::Agent(_) | Entry::Question(_, Answer::Open)));
+    if waiting {
+        y += p.text(words.t("Tänker …", "Thinking …"), font(13.0, 400, app.look.dim), x, y, w, 1).1 + 8.0;
+    }
+    end_scrolled(app, p, list, y, hits);
+    if app.follow && app.panel_room != before {
+        // It is only now known how long the conversation is.
+        app.panel_scroll = app.panel_room;
+        app.again = true;
+    }
+}
+
+fn entry(app: &mut App, p: &Paint, index: usize, x: f64, y: f64, w: f64) -> f64 {
+    let words = app.words;
+    let look_text = app.look.text;
+    let dim = app.look.dim;
+    let body = font(14.0, 400, look_text);
+    let small = font(12.5, 400, dim);
+    match &app.chat.entries[index] {
+        Entry::Mine(text) => {
+            let (tw, th) = p.measure(text, body, w - 60.0, 0);
+            let bubble = rect(x + w - tw - 24.0, y, tw + 24.0, th + 14.0);
+            p.fill(bubble, 12.0, app.look.accent.alpha(0.22));
+            p.text(text, body, bubble.x + 12.0, y + 7.0, w - 60.0, 0);
+            y + th + 14.0
+        }
+        Entry::Agent(text) => y + p.text(text, body, x, y, w, 0).1,
+        Entry::Tool(title) => y + p.text(&format!("⚙ {}", title), small, x, y, w, 1).1,
+        Entry::Problem(text) => y + p.text(text, font(13.0, 400, app.look.red), x, y, w, 0).1,
+        Entry::Change(change, answer) => {
+            let event = change.event().clone();
+            let answer = *answer;
+            let name = change.name(words);
+            let when = change.describe(words);
+            let color = app.look.events[event.color.min(5)];
+            let title = font(14.5, 600, look_text);
+            let inner = w - 34.0;
+            let h = 10.0 + 18.0 + p.measure(&event.title, title, inner, 3).1 + p.measure(&when, small, inner, 0).1 + 10.0 + 32.0 + 10.0;
+            let card = rect(x, y, w, h);
+            p.fill(card, 10.0, app.look.raised);
+            p.fill(rect(x + 8.0, y + 10.0, 4.0, h - 20.0), 2.0, color);
+            let tx = x + 20.0;
+            let mut ty = y + 8.0;
+            p.text(name, font(12.0, 600, app.look.accent), tx, ty, inner, 1);
+            ty += 18.0;
+            ty += p.text(&event.title, title, tx, ty, inner, 3).1;
+            ty += p.text(&when, small, tx, ty, inner, 0).1 + 10.0;
+            answers(app, p, index, answer, tx, ty, words.t("Godkänn", "Accept"), words.t("Nej", "No"), words.t("Godkänt", "Accepted"));
+            y + h
+        }
+        Entry::Question(question, answer) => {
+            let title = format!("{}: {}", words.t("Agenten vill köra", "The agent wants to run"), question.title);
+            let arguments = question.arguments.clone();
+            let answer = *answer;
+            let inner = w - 24.0;
+            let bold = font(13.5, 600, look_text);
+            let mut h = 10.0 + p.measure(&title, bold, inner, 0).1 + 10.0 + 32.0 + 10.0;
+            if !arguments.is_empty() {
+                h += p.measure(&arguments, small, inner, 8).1 + 4.0;
+            }
+            p.fill(rect(x, y, w, h), 10.0, app.look.raised);
+            let mut ty = y + 9.0;
+            ty += p.text(&title, bold, x + 12.0, ty, inner, 0).1;
+            if !arguments.is_empty() {
+                ty += p.text(&arguments, small, x + 12.0, ty + 4.0, inner, 8).1 + 4.0;
+            }
+            answers(app, p, index, answer, x + 12.0, ty + 10.0, words.t("Tillåt en gång", "Allow once"), words.t("Neka", "Deny"), words.t("Tillåtet", "Allowed"));
+            y + h
+        }
+    }
+}
+
+fn answers(app: &mut App, p: &Paint, index: usize, answer: Answer, x: f64, y: f64, yes: &str, no: &str, done: &str) {
+    let dim = app.look.dim;
+    match answer {
+        Answer::Open => {
+            let end = app.button(p, x, y, yes, Act::Answer(index, true), true);
+            app.button(p, end + 8.0, y, no, Act::Answer(index, false), false);
+        }
+        Answer::Yes => {
+            p.icon(Icon::Check, rect(x, y, 18.0, 32.0), 16.0, app.look.accent);
+            p.line(done, font(13.0, 600, app.look.accent), rect(x + 24.0, y, 200.0, 32.0));
+        }
+        Answer::No => {
+            p.line(app.words.t("Avböjt", "Declined"), font(13.0, 400, dim), rect(x, y, 200.0, 32.0));
+        }
+        Answer::Undone => {
+            p.line(app.words.t("Ångrat", "Undone"), font(13.0, 400, dim), rect(x, y, 200.0, 32.0));
+        }
+    }
+}
+
+fn toast(app: &mut App, p: &Paint, w: f64, h: f64) {
+    let (text, undo) = match &app.toast {
+        Some((text, undo, _)) => (text.clone(), *undo && app.store.undo_depth() > 0),
+        _ => return,
+    };
+    let f = font(14.0, 400, app.look.text);
+    let label = app.words.t("Ångra", "Undo");
+    let (tw, _) = p.measure(&text, f, (w - 160.0).max(100.0), 1);
+    let bw = if undo { p.measure(label, font(14.0, 400, app.look.text), 0.0, 1).0 + 28.0 + 12.0 } else { 0.0 };
+    let area = rect((w - tw - bw - 32.0) / 2.0, h - 64.0, tw + bw + 32.0, 44.0);
+    p.fill(area, 22.0, app.look.raised);
+    p.frame(area, 22.0, 1.0, app.look.line);
+    app.on(area, Act::Nothing);
+    p.line(&text, f, rect(area.x + 16.0, area.y, tw + 2.0, 44.0));
+    if undo {
+        app.button(p, area.x + area.w - bw + 6.0, area.y + 6.0, label, Act::Undo, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_events_share_the_width() {
+        let placed = side_by_side(vec![(540, 600, 0, 0), (570, 660, 0, 1), (600, 630, 0, 2), (700, 760, 0, 3)]);
+        let of = |i: usize| placed.iter().find(|e| e.5 == i).map(|e| (e.2, e.3)).unwrap();
+        assert!(of(0) == (0, 2) && of(1) == (1, 2) && of(2) == (0, 2) && of(3) == (0, 1));
+        assert!(side_by_side(Vec::new()).is_empty());
+    }
+}

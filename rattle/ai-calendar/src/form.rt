@@ -1,0 +1,304 @@
+//! The form for one event, and the text fields in it.
+
+use crate::event::{DAY, Event, clock_text, day_text, read_clock, read_day};
+use crate::suggest::{REPEATS, repeat_index, repeat_of};
+use crate::words::Words;
+
+/// A text that is being written, and where the cursor is, in bytes.
+#[derive(Clone, Default)]
+pub struct Line {
+    pub text: String,
+    pub at: usize,
+}
+
+impl Line {
+    pub fn new(text: &str) -> Line {
+        Line { text: text.to_string(), at: text.len() }
+    }
+
+    fn before(&self) -> Option<char> {
+        self.text[..self.at].chars().next_back()
+    }
+
+    fn after(&self) -> Option<char> {
+        self.text[self.at..].chars().next()
+    }
+
+    pub fn insert(&mut self, text: &str) {
+        self.text.insert_str(self.at, text);
+        self.at += text.len();
+    }
+
+    pub fn back(&mut self, word: bool) {
+        let end = self.at;
+        self.left(word);
+        self.text.replace_range(self.at..end, "");
+    }
+
+    pub fn delete(&mut self) {
+        if let Some(c) = self.after() {
+            self.text.replace_range(self.at..self.at + c.len_utf8(), "");
+        }
+    }
+
+    pub fn left(&mut self, word: bool) {
+        let mut met = false;
+        while let Some(c) = self.before() {
+            if word && met && c.is_whitespace() {
+                return;
+            }
+            met = met || !c.is_whitespace();
+            self.at -= c.len_utf8();
+            if !word {
+                return;
+            }
+        }
+    }
+
+    pub fn right(&mut self, word: bool) {
+        let mut met = false;
+        while let Some(c) = self.after() {
+            if word && met && c.is_whitespace() {
+                return;
+            }
+            met = met || !c.is_whitespace();
+            self.at += c.len_utf8();
+            if !word {
+                return;
+            }
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.text.clear();
+        self.at = 0;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Field {
+    Title,
+    Day,
+    Clock,
+    EndDay,
+    EndClock,
+    Place,
+    Notes,
+    Ask,
+}
+
+pub const FIELDS: [Field; 7] = [Field::Title, Field::Day, Field::Clock, Field::EndDay, Field::EndClock, Field::Place, Field::Notes];
+
+pub struct Form {
+    pub event: Event,
+    /// The start of the occurrence that was opened.
+    pub occurrence: i64,
+    pub is_new: bool,
+    pub title: Line,
+    pub place: Line,
+    pub notes: Line,
+    pub day: Line,
+    pub clock: Line,
+    pub end_day: Line,
+    pub end_clock: Line,
+    pub all_day: bool,
+    pub repeat: usize,
+    pub remind: Option<i64>,
+    pub color: usize,
+    pub error: String,
+}
+
+impl Form {
+    pub fn new(event: Event, occurrence: i64, is_new: bool) -> Form {
+        let end = occurrence + event.length();
+        // The end of whole days is shown as the last of them.
+        let last = if event.all_day { end - DAY } else { end };
+        // Clocks to begin with if it stops being for whole days.
+        let (from, to) = if event.all_day { (9 * 60, 10 * 60) } else { (occurrence, end) };
+        Form {
+            occurrence,
+            is_new,
+            title: Line::new(&event.title),
+            place: Line::new(&event.place),
+            notes: Line::new(&event.notes),
+            day: Line::new(&day_text(occurrence.div_euclid(DAY))),
+            clock: Line::new(&clock_text(from)),
+            end_day: Line::new(&day_text(last.div_euclid(DAY))),
+            end_clock: Line::new(&clock_text(to)),
+            all_day: event.all_day,
+            repeat: repeat_index(&event),
+            remind: event.remind,
+            color: event.color,
+            error: String::new(),
+            event,
+        }
+    }
+
+    pub fn line(&mut self, field: Field) -> &mut Line {
+        match field {
+            Field::Title | Field::Ask => &mut self.title,
+            Field::Day => &mut self.day,
+            Field::Clock => &mut self.clock,
+            Field::EndDay => &mut self.end_day,
+            Field::EndClock => &mut self.end_clock,
+            Field::Place => &mut self.place,
+            Field::Notes => &mut self.notes,
+        }
+    }
+
+    fn read(&self, day: &Line, clock: &Line) -> Option<i64> {
+        let day = read_day(&day.text, self.occurrence.div_euclid(DAY))? * DAY;
+        if self.all_day { Some(day) } else { Some(day + read_clock(&clock.text)?) }
+    }
+
+    pub fn start(&self) -> Option<i64> {
+        self.read(&self.day, &self.clock)
+    }
+
+    pub fn end(&self) -> Option<i64> {
+        self.read(&self.end_day, &self.end_clock)
+    }
+
+    fn set_end(&mut self, end: i64) {
+        self.end_day = Line::new(&day_text(end.div_euclid(DAY)));
+        if !self.all_day {
+            self.end_clock = Line::new(&clock_text(end));
+        }
+    }
+
+    /// Changes a day by one, or a clock by a quarter. The end follows the start.
+    pub fn step(&mut self, field: Field, by: i64) {
+        let amount = match field {
+            Field::Day | Field::EndDay => DAY * by,
+            Field::Clock | Field::EndClock => 15 * by,
+            _ => return,
+        };
+        let (start, end) = match (self.start(), self.end()) {
+            (Some(start), Some(end)) => (start, end),
+            _ => return,
+        };
+        if field == Field::EndDay || field == Field::EndClock {
+            self.set_end((end + amount).max(start));
+        } else {
+            self.day = Line::new(&day_text((start + amount).div_euclid(DAY)));
+            if !self.all_day {
+                self.clock = Line::new(&clock_text(start + amount));
+            }
+            self.set_end(end + amount);
+        }
+    }
+
+    /// After the start was written by hand: the end moves if it would come before it.
+    pub fn leave(&mut self, field: Field) {
+        if field == Field::Day || field == Field::Clock {
+            if let (Some(start), Some(end)) = (self.start(), self.end()) {
+                if end < start {
+                    let length = if self.all_day { 0 } else { self.event.length().clamp(15, DAY) };
+                    self.set_end(start + length);
+                }
+            }
+        }
+    }
+
+    pub fn finish(&self, words: Words) -> Result<Event, String> {
+        let mut event = self.event.clone();
+        event.title = self.title.text.trim().to_string();
+        if event.title.is_empty() {
+            return Err(words.t("Skriv vad det är.", "Write what it is.").to_string());
+        }
+        event.place = self.place.text.trim().to_string();
+        event.notes = self.notes.text.trim().to_string();
+        let wrong = words.t("Skriv tiden som 2026-12-24 och 09:30.", "Write the time as 2026-12-24 and 09:30.");
+        let start = self.start().ok_or(wrong.to_string())?;
+        let end = self.end().ok_or(wrong.to_string())?;
+        if end < start {
+            return Err(words.t("Slutet är före starten.", "It ends before it starts.").to_string());
+        }
+        // The form shows one occurrence, but it is the series that moves.
+        event.shift(start - self.occurrence);
+        event.all_day = self.all_day;
+        if self.all_day {
+            event.start = event.start.div_euclid(DAY) * DAY;
+            for skip in event.skip.iter_mut() {
+                *skip = skip.div_euclid(DAY) * DAY;
+            }
+        }
+        event.end = event.start + end - start + if self.all_day { DAY } else { 0 };
+        if self.repeat != repeat_index(&self.event) && self.repeat < REPEATS {
+            event.repeat = repeat_of(self.repeat);
+            event.odd_rule = String::new();
+        }
+        event.remind = self.remind;
+        event.color = self.color;
+        Ok(event)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::read_time;
+
+    const SV: Words = Words { sv: true };
+
+    fn at(text: &str) -> i64 {
+        read_time(text).unwrap().0
+    }
+
+    #[test]
+    fn editing_text() {
+        let mut line = Line::new("Räksmörgås på bryggan");
+        line.back(true);
+        assert!(line.text == "Räksmörgås på ");
+        line.left(true);
+        line.left(false);
+        line.back(false);
+        assert!(line.text == "Räksmörgå på ");
+        line.insert("s");
+        line.delete();
+        assert!(line.text == "Räksmörgåspå ");
+        line.clear();
+        line.back(true);
+        line.delete();
+        line.left(true);
+        assert!(line.text.is_empty());
+    }
+
+    #[test]
+    fn a_later_occurrence_moves_the_series() {
+        let mut e = Event::new(at("2026-12-01T09:00"), at("2026-12-01T10:00"));
+        e.title = "Möte".to_string();
+        e.repeat = repeat_of(3);
+        let mut form = Form::new(e, at("2026-12-15T09:00"), false);
+        form.day = Line::new("2026-12-16");
+        form.clock = Line::new("10");
+        form.end_day = Line::new("2026-12-16");
+        form.end_clock = Line::new("11.30");
+        let e = form.finish(SV).unwrap();
+        assert!(e.start == at("2026-12-02T10:00") && e.length() == 90);
+    }
+
+    #[test]
+    fn whole_days_and_errors() {
+        let mut form = Form::new(Event::new(at("2026-12-24T09:00"), at("2026-12-24T10:00")), at("2026-12-24T09:00"), true);
+        assert!(form.finish(SV).is_err());
+        form.title.insert("Jul");
+        form.all_day = true;
+        form.end_day = Line::new("2026-12-26");
+        let e = form.finish(SV).unwrap();
+        assert!(e.start == at("2026-12-24") && e.length() == 3 * DAY);
+        form.end_day = Line::new("2026-12-23");
+        assert!(form.finish(SV).is_err());
+        form.end_day = Line::new("snart");
+        assert!(form.finish(SV).is_err());
+    }
+
+    #[test]
+    fn the_end_follows() {
+        let mut form = Form::new(Event::new(at("2026-12-31T23:30"), at("2027-01-01T00:30")), at("2026-12-31T23:30"), true);
+        form.step(Field::Clock, 2);
+        assert!(form.day.text == "2027-01-01" && form.clock.text == "00:00" && form.end_clock.text == "01:00");
+        form.step(Field::EndClock, -9);
+        assert!(form.end_clock.text == "00:00");
+    }
+}

@@ -1,0 +1,129 @@
+//! The calendar without a window.
+
+use crate::chat::{Answer, Chat, Entry};
+use crate::event::{DAY, Event, read_time};
+use crate::store::Store;
+use crate::words::Words;
+use crate::{os, zone};
+use std::io::Write;
+
+pub fn help(words: Words) -> String {
+    words
+        .t(
+            "Användning:\n  ai-calendar                      öppna kalendern\n  ai-calendar list [DAGAR]         vad som händer, en vecka framåt\n  ai-calendar add TITEL START [SLUT]\n                                   START är 2026-12-24T09:30, eller 2026-12-24 för hela dagen\n  ai-calendar ask FRÅGA            fråga agenten\n  ai-calendar import FIL.ics       ta in händelser\n  ai-calendar remind               visa påminnelser som är på tur (körs av en timer)",
+            "Usage:\n  ai-calendar                      open the calendar\n  ai-calendar list [DAYS]          what happens, a week ahead\n  ai-calendar add TITLE START [END]\n                                   START is 2026-12-24T09:30, or 2026-12-24 for the whole day\n  ai-calendar ask QUESTION         ask the agent\n  ai-calendar import FILE.ics      take in events\n  ai-calendar remind               show the reminders that are due (run by a timer)",
+        )
+        .to_string()
+}
+
+/// A title from someone else's calendar mustn't steer the terminal.
+fn plain(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+pub fn list(store: &Store, args: &[String], words: Words) -> Result<(), String> {
+    let days = match args.get(1) {
+        Some(text) => text.parse::<i64>().ok().filter(|n| *n > 0 && *n <= 3700).ok_or(help(words))?,
+        None => 7,
+    };
+    let today = zone::now().div_euclid(DAY);
+    for day in today..today + days {
+        let found = store.between(day * DAY, (day + 1) * DAY);
+        let holiday = words.holiday(day);
+        if found.is_empty() && holiday.is_none() {
+            continue;
+        }
+        let name = holiday.map(|h| format!(" · {}", h.0)).unwrap_or_default();
+        println!("{}{}", words.day(day), name);
+        for (start, index) in found {
+            let event = &store.events[index];
+            let place = if event.place.is_empty() { String::new() } else { format!(" ({})", plain(&event.place)) };
+            println!("  {}  {}{}", words.when(event, start), plain(&event.title), place);
+        }
+    }
+    Ok(())
+}
+
+pub fn add(store: &mut Store, args: &[String], words: Words) -> Result<(), String> {
+    let (title, start) = match (args.get(1), args.get(2)) {
+        (Some(title), Some(start)) if !title.trim().is_empty() => (title, start),
+        _ => return Err(help(words)),
+    };
+    let (start, all_day) = read_time(start).ok_or(help(words))?;
+    let mut event = Event::new(start, if all_day { start + DAY } else { start + 60 });
+    event.all_day = all_day;
+    event.title = title.trim().to_string();
+    if let Some(end) = args.get(3) {
+        let (end, whole) = read_time(end).ok_or(help(words))?;
+        event.end = if all_day { end + DAY } else { end };
+        if whole != all_day || event.end < start {
+            return Err(help(words));
+        }
+    }
+    println!("{}: {}, {}", event.title, words.day(start.div_euclid(DAY)), words.when(&event, start));
+    store.save(event)
+}
+
+pub fn import(store: &mut Store, path: &str, words: Words) -> Result<String, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {}", path, e))?;
+    let (count, failed) = store.import(&text)?;
+    let mut text = format!("{} {}", count, if count == 1 { words.t("händelse importerad", "event imported") } else { words.t("händelser importerade", "events imported") });
+    if failed > 0 {
+        text.push_str(&format!(", {} {}", failed, words.t("gick inte att läsa", "could not be read")));
+    }
+    Ok(text)
+}
+
+fn yes(question: &str) -> bool {
+    print!("{} [j/N] ", question);
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    matches!(line.trim().to_lowercase().as_str(), "j" | "ja" | "y" | "yes")
+}
+
+pub fn ask(store: &mut Store, args: &[String], words: Words) -> Result<(), String> {
+    let question = args[1..].join(" ");
+    if question.trim().is_empty() {
+        return Err(help(words));
+    }
+    let mut chat = Chat::new();
+    chat.ask(&question, store, zone::now(), words);
+    // The question itself is the first entry.
+    let mut next = 1;
+    loop {
+        // A text may still grow, so it is printed when something follows it.
+        while next < chat.entries.len() && (next + 1 < chat.entries.len() || !chat.busy || !matches!(chat.entries[next], Entry::Agent(_))) {
+            let mut answer = None;
+            match &chat.entries[next] {
+                Entry::Agent(text) => println!("{}", text.split('\n').map(|l| plain(l)).collect::<Vec<String>>().join("\n")),
+                Entry::Tool(title) => println!("  ⚙ {}", plain(title)),
+                Entry::Problem(text) => return Err(text.clone()),
+                Entry::Mine(_) => {}
+                Entry::Question(q, Answer::Open) => {
+                    println!("{}: {}\n  {}", words.t("Agenten vill köra", "The agent wants to run"), plain(&q.title), plain(&q.arguments));
+                    answer = Some(yes(words.t("Tillåt en gång?", "Allow once?")));
+                }
+                Entry::Change(change, Answer::Open) => {
+                    println!("  {}: {}", change.name(words), plain(&change.event().title));
+                    for line in change.describe(words).split('\n') {
+                        println!("    {}", plain(line));
+                    }
+                    answer = Some(yes(words.t("Gör det?", "Do it?")));
+                }
+                _ => {}
+            }
+            if let Some(answer) = answer {
+                chat.answer(next, answer, store, words)?;
+            }
+            next += 1;
+        }
+        if !chat.busy {
+            return Ok(());
+        }
+        if let Some(agent) = &chat.agent {
+            os::wait(&[agent.fd()], -1);
+        }
+        chat.read(words);
+    }
+}

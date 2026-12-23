@@ -1,0 +1,399 @@
+//! Events and when they happen. A time is a number: minutes since 1 January
+//! 1970 by the clock on the wall, so 09:00 stays 09:00 when summer time starts.
+
+pub const DAY: i64 = 1440;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Every {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Repeat {
+    pub every: Every,
+    pub interval: i64,
+    /// For weeks: a bit for each weekday, Monday first. 0 is the day of the start.
+    pub weekdays: u8,
+    /// For months: such as the second Tuesday, (2, 1), or the last, (-1, 1).
+    pub nth: Option<(i64, i64)>,
+    pub count: Option<i64>,
+    /// The last time that it may start.
+    pub until: Option<i64>,
+}
+
+impl Repeat {
+    pub fn simple(every: Every, interval: i64) -> Repeat {
+        Repeat { every, interval, weekdays: 0, nth: None, count: None, until: None }
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Event {
+    pub uid: String,
+    pub title: String,
+    pub place: String,
+    pub notes: String,
+    pub start: i64,
+    /// The first minute after it. An event for whole days ends at midnight.
+    pub end: i64,
+    pub all_day: bool,
+    pub repeat: Option<Repeat>,
+    /// A rule that this program can't follow. It is kept, and only the first time is shown.
+    pub odd_rule: String,
+    /// The starts that were taken out of a series.
+    pub skip: Vec<i64>,
+    /// This is one changed occurrence of the series with the same uid: which.
+    pub instead_of: Option<i64>,
+    /// Minutes before the start.
+    pub remind: Option<i64>,
+    pub color: usize,
+    /// Lines of the file that this program doesn't know. They are written back.
+    pub extra: Vec<String>,
+    /// The name of its file, without the folder.
+    pub file: String,
+}
+
+impl Event {
+    pub fn new(start: i64, end: i64) -> Event {
+        Event {
+            uid: String::new(),
+            title: String::new(),
+            place: String::new(),
+            notes: String::new(),
+            start,
+            end,
+            all_day: false,
+            repeat: None,
+            odd_rule: String::new(),
+            skip: Vec::new(),
+            instead_of: None,
+            remind: None,
+            color: 0,
+            extra: Vec::new(),
+            file: String::new(),
+        }
+    }
+
+    pub fn length(&self) -> i64 {
+        self.end - self.start
+    }
+
+    /// Moves it, with the whole series, by this many minutes. The end is left to the caller.
+    pub fn shift(&mut self, by: i64) {
+        let days = (self.start + by).div_euclid(DAY) - self.start.div_euclid(DAY);
+        self.start += by;
+        for skip in self.skip.iter_mut() {
+            *skip += by;
+        }
+        if let Some(rule) = &mut self.repeat {
+            if days != 0 {
+                let mut turned = 0;
+                for i in 0..7i64 {
+                    if rule.weekdays & (1u8 << i) != 0 {
+                        turned |= 1u8 << (i + days).rem_euclid(7);
+                    }
+                }
+                rule.weekdays = turned;
+                if rule.nth.is_some() {
+                    let day = self.start.div_euclid(DAY);
+                    rule.nth = Some(((dates::date(day).day - 1) / 7 + 1, dates::weekday(day)));
+                }
+            }
+        }
+    }
+
+    /// The starts of all occurrences that touch the time from `from` to `to`.
+    pub fn starts(&self, from: i64, to: i64) -> Vec<i64> {
+        let mut found = Vec::new();
+        // One that takes no time still happens at its start.
+        let length = self.length().max(1);
+        let rule = match &self.repeat {
+            None => {
+                if self.start < to && self.start + length > from {
+                    found.push(self.start);
+                }
+                return found;
+            }
+            Some(rule) => rule,
+        };
+        let interval = rule.interval.max(1);
+        let clock = self.start.rem_euclid(DAY);
+        let first_day = self.start.div_euclid(DAY);
+        let first = dates::date(first_day);
+        let monday = first_day - dates::weekday(first_day);
+
+        // Without a count, the steps before `from` needn't be looked at.
+        let ahead = (from - length - self.start).div_euclid(DAY) - 1;
+        let mut step = 0;
+        if rule.count.is_none() && ahead > 0 {
+            step = match rule.every {
+                Every::Day => ahead / interval,
+                Every::Week => ahead / (7 * interval),
+                Every::Month => ahead / (31 * interval),
+                Every::Year => ahead / (366 * interval),
+            };
+        }
+
+        let mut counted = 0;
+        let mut empty = 0;
+        loop {
+            let mut days: Vec<i64> = Vec::new();
+            match rule.every {
+                Every::Day => days.push(first_day + step * interval),
+                Every::Week => {
+                    let week = monday + step * interval * 7;
+                    if rule.weekdays == 0 {
+                        days.push(week + first_day - monday);
+                    } else {
+                        for i in 0..7 {
+                            if rule.weekdays & (1u8 << i) != 0 {
+                                days.push(week + i);
+                            }
+                        }
+                    }
+                }
+                Every::Month => {
+                    let (y, m) = dates::add_months(first.year, first.month, step * interval);
+                    let last = dates::days_in_month(y, m);
+                    match rule.nth {
+                        None => {
+                            // A month without a 31st is left out, as the standard says.
+                            if first.day <= last {
+                                days.push(dates::number(y, m, first.day));
+                            }
+                        }
+                        Some((nth, weekday)) => {
+                            if let Some(day) = nth_weekday(y, m, nth, weekday) {
+                                days.push(day);
+                            }
+                        }
+                    }
+                }
+                Every::Year => {
+                    let y = first.year + step * interval;
+                    if first.day <= dates::days_in_month(y, first.month) {
+                        days.push(dates::number(y, first.month, first.day));
+                    }
+                }
+            }
+            if days.is_empty() {
+                // Such as 30 February: a rule that never comes true again.
+                empty += 1;
+                if empty > 100 {
+                    return found;
+                }
+            } else {
+                empty = 0;
+            }
+            for day in days {
+                let start = day * DAY + clock;
+                if start < self.start {
+                    continue;
+                }
+                if let Some(until) = rule.until {
+                    if start > until {
+                        return found;
+                    }
+                }
+                if let Some(count) = rule.count {
+                    if counted >= count {
+                        return found;
+                    }
+                }
+                counted += 1;
+                if start >= to {
+                    return found;
+                }
+                if start + length > from && !self.skip.contains(&start) {
+                    found.push(start);
+                }
+            }
+            step += 1;
+        }
+    }
+}
+
+pub fn nth_weekday(year: i64, month: i64, nth: i64, weekday: i64) -> Option<i64> {
+    let last = dates::days_in_month(year, month);
+    let first = dates::number(year, month, 1);
+    let day = if nth > 0 {
+        let offset = (weekday - dates::weekday(first)).rem_euclid(7);
+        first + offset + (nth - 1) * 7
+    } else {
+        let end = first + last - 1;
+        let offset = (dates::weekday(end) - weekday).rem_euclid(7);
+        end - offset + (nth + 1) * 7
+    };
+    if day >= first && day < first + last { Some(day) } else { None }
+}
+
+/// "2026-12-24"
+pub fn day_text(day: i64) -> String {
+    let d = dates::date(day);
+    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+}
+
+/// "09:30"
+pub fn clock_text(time: i64) -> String {
+    let m = time.rem_euclid(DAY);
+    format!("{:02}:{:02}", m / 60, m % 60)
+}
+
+fn digits(text: &str) -> Option<i64> {
+    if text.is_empty() || text.len() > 6 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse::<i64>().ok()
+}
+
+/// "2026-12-24", and "24/12" and "24" near `near`.
+pub fn read_day(text: &str, near: i64) -> Option<i64> {
+    let text = text.trim();
+    let d = dates::date(near);
+    let parts: Vec<&str> = if text.contains('-') { text.split('-').collect() } else { text.split('/').collect() };
+    let (year, month, day) = if text.contains('-') && parts.len() == 3 {
+        (digits(parts[0])?, digits(parts[1])?, digits(parts[2])?)
+    } else if text.contains('/') && parts.len() == 2 {
+        (d.year, digits(parts[1])?, digits(parts[0])?)
+    } else if parts.len() == 1 {
+        (d.year, d.month, digits(parts[0])?)
+    } else {
+        return None;
+    };
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > dates::days_in_month(year, month) {
+        return None;
+    }
+    Some(dates::number(year, month, day))
+}
+
+/// "9", "9:30", "09.30" and "0930", as minutes.
+pub fn read_clock(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let split = if text.contains(':') { text.split_once(':') } else { text.split_once('.') };
+    let (hour, minute) = match split {
+        Some((h, m)) => (digits(h)?, if m.len() == 2 { digits(m)? } else { return None }),
+        None => {
+            let n = digits(text)?;
+            if text.len() > 2 { (n / 100, n % 100) } else { (n, 0) }
+        }
+    };
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some(hour * 60 + minute)
+}
+
+/// "2026-12-24T09:30" and "2026-12-24", as time and whether it is a whole day.
+pub fn read_time(text: &str) -> Option<(i64, bool)> {
+    let text = text.trim();
+    let split = if text.contains('T') { text.split_once('T') } else { text.split_once(' ') };
+    match split {
+        None => Some((read_day(text, 0).filter(|_| text.contains('-'))? * DAY, true)),
+        Some((day, clock)) => {
+            if !day.contains('-') {
+                return None;
+            }
+            // Seconds are allowed and dropped.
+            let clock = if clock.len() == 8 { clock.get(0..5)? } else { clock };
+            Some((read_day(day, 0)? * DAY + read_clock(clock)?, false))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(text: &str) -> i64 {
+        read_time(text).unwrap().0
+    }
+
+    fn list(event: &Event, from: &str, to: &str) -> String {
+        let mut all = String::new();
+        for start in event.starts(at(from), at(to)) {
+            let day = day_text(start.div_euclid(DAY));
+            all.push_str(&day[5..]);
+            all.push(' ');
+        }
+        all
+    }
+
+    fn event(start: &str, repeat: Repeat) -> Event {
+        let mut e = Event::new(at(start), at(start) + 60);
+        e.repeat = Some(repeat);
+        e
+    }
+
+    #[test]
+    fn repeats() {
+        let daily = event("2026-01-30T09:00", Repeat::simple(Every::Day, 2));
+        assert!(list(&daily, "2026-02-01", "2026-02-06") == "02-01 02-03 02-05 ");
+
+        let mut rule = Repeat::simple(Every::Week, 1);
+        rule.weekdays = 0b0010101;
+        rule.count = Some(4);
+        let weekly = event("2026-12-23T09:00", rule);
+        assert!(list(&weekly, "2026-01-01", "2028-01-01") == "12-23 12-25 12-28 12-30 ");
+
+        let monthly = event("2026-01-31T09:00", Repeat::simple(Every::Month, 1));
+        assert!(list(&monthly, "2026-01-01", "2026-06-01") == "01-31 03-31 05-31 ");
+
+        let mut rule = Repeat::simple(Every::Month, 1);
+        rule.nth = Some((-1, 4));
+        let last_friday = event("2026-01-30T09:00", rule);
+        assert!(list(&last_friday, "2026-02-01", "2026-05-01") == "02-27 03-27 04-24 ");
+
+        let leap = event("2024-02-29T09:00", Repeat::simple(Every::Year, 1));
+        assert!(list(&leap, "2024-01-01", "2033-01-01") == "02-29 02-29 02-29 ");
+    }
+
+    #[test]
+    fn skips_and_ends() {
+        let mut rule = Repeat::simple(Every::Week, 2);
+        rule.until = Some(at("2026-03-01T00:00"));
+        let mut e = event("2026-01-05T09:00", rule);
+        e.skip.push(at("2026-01-19T09:00"));
+        assert!(list(&e, "2026-01-01", "2027-01-01") == "01-05 02-02 02-16 ");
+    }
+
+    #[test]
+    fn a_moved_series_keeps_its_exceptions() {
+        let mut rule = Repeat::simple(Every::Week, 1);
+        rule.weekdays = 0b1000001;
+        let mut e = event("2026-12-27T09:00", rule);
+        e.skip.push(at("2026-12-28T09:00"));
+        e.shift(DAY + 60);
+        assert!(list(&e, "2026-12-01", "2027-01-06") == "12-28 01-04 01-05 ");
+    }
+
+    #[test]
+    fn far_ahead_is_the_same_as_step_by_step() {
+        for every in [Every::Day, Every::Week, Every::Month, Every::Year] {
+            for interval in 1..4 {
+                let e = event("2020-03-28T22:30", Repeat::simple(every, interval));
+                let near = e.starts(at("2020-01-01"), at("2031-01-01"));
+                let far = e.starts(at("2026-01-01"), at("2031-01-01"));
+                let kept: Vec<i64> = near.into_iter().filter(|s| *s >= at("2026-01-01")).collect();
+                assert!(kept == far);
+            }
+        }
+    }
+
+    #[test]
+    fn reads_what_people_write() {
+        assert!(read_clock("9") == Some(540));
+        assert!(read_clock("0930") == Some(570));
+        assert!(read_clock("9.30") == Some(570));
+        assert!(read_clock("24:00").is_none());
+        assert!(read_clock("kl 9").is_none());
+        let near = dates::number(2026, 12, 1);
+        assert!(read_day("24/12", near) == Some(dates::number(2026, 12, 24)));
+        assert!(read_day("24", near) == Some(dates::number(2026, 12, 24)));
+        assert!(read_day("2026-02-29", near).is_none());
+        assert!(read_time("2026-12-24T09:30:00") == Some((dates::number(2026, 12, 24) * DAY + 570, false)));
+        assert!(read_time("imorgon").is_none());
+    }
+}

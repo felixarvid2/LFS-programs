@@ -1,0 +1,247 @@
+//! The events on disk: a folder with one .ics file for each event or series,
+//! as vdirsyncer and khal keep them.
+
+use crate::event::Event;
+use crate::{ics, os, zone};
+use std::fs;
+use std::path::PathBuf;
+
+/// What a file held before a change. None: there was no such file.
+struct Before {
+    file: String,
+    text: Option<String>,
+}
+
+pub struct Store {
+    pub folder: PathBuf,
+    pub events: Vec<Event>,
+    /// Files with something in them that can't be read. They are never written to.
+    pub broken: Vec<String>,
+    undo: Vec<Before>,
+    seen: Vec<(String, u64, i64)>,
+}
+
+pub fn folder() -> PathBuf {
+    if let Ok(folder) = std::env::var("AI_CALENDAR_DIR") {
+        return PathBuf::from(folder);
+    }
+    match std::env::var("XDG_DATA_HOME") {
+        Ok(data) if data.starts_with('/') => PathBuf::from(data).join("ai-calendar"),
+        _ => home().join(".local/share/ai-calendar"),
+    }
+}
+
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/".to_string()))
+}
+
+fn new_uid() -> String {
+    let mut uid = String::new();
+    for byte in os::random(16) {
+        uid.push_str(&format!("{:02x}", byte));
+    }
+    uid
+}
+
+/// A uid from elsewhere may hold anything, so a file's name keeps only what is harmless.
+fn file_name(uid: &str) -> String {
+    let plain: String = uid.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '@' || *c == '_').take(100).collect();
+    if plain.len() == uid.len() && !plain.is_empty() { format!("{}.ics", plain) } else { format!("{}.ics", new_uid()) }
+}
+
+impl Store {
+    pub fn open() -> Result<Store, String> {
+        let folder = folder();
+        fs::create_dir_all(&folder).map_err(|e| format!("{}: {}", folder.display(), e))?;
+        let mut store = Store { folder, events: Vec::new(), broken: Vec::new(), undo: Vec::new(), seen: Vec::new() };
+        store.reload();
+        Ok(store)
+    }
+
+    fn list(&self) -> Vec<(String, u64, i64)> {
+        let mut found = Vec::new();
+        if let Ok(entries) = fs::read_dir(&self.folder) {
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(_) => continue,
+                };
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.ends_with(".ics") || name.starts_with('.') {
+                    continue;
+                }
+                if let Ok(data) = entry.metadata() {
+                    let time = data.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                    found.push((name, data.len(), time.map(|t| t.as_nanos() as i64).unwrap_or(0)));
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// Reads the folder again if another program has changed it. True if so.
+    pub fn refresh(&mut self) -> bool {
+        if self.list() == self.seen {
+            return false;
+        }
+        self.reload();
+        true
+    }
+
+    fn reload(&mut self) {
+        self.events.clear();
+        self.broken.clear();
+        self.seen = self.list();
+        for (name, _, _) in self.seen.clone() {
+            match fs::read_to_string(self.folder.join(name.as_str())) {
+                Ok(text) => {
+                    let (events, failed) = ics::read(&text, &name);
+                    if failed > 0 {
+                        self.broken.push(name);
+                    }
+                    self.events.extend(events);
+                }
+                Err(_) => self.broken.push(name),
+            }
+        }
+        // An occurrence that was moved or changed no longer happens at its old time.
+        let moved: Vec<(String, i64)> = self.events.iter().filter_map(|e| e.instead_of.map(|t| (e.uid.clone(), t))).collect();
+        for (uid, time) in moved {
+            for event in self.events.iter_mut() {
+                if event.uid == uid && event.instead_of.is_none() && !event.skip.contains(&time) {
+                    event.skip.push(time);
+                }
+            }
+        }
+    }
+
+    /// Replaces a file by way of a new one, so that it is never half written.
+    fn write_file(&self, file: &str, text: &str) -> Result<(), String> {
+        let path = self.folder.join(file);
+        let draft = self.folder.join(format!(".{}.new", file).as_str());
+        fs::write(&draft, text).and_then(|_| fs::rename(&draft, &path)).map_err(|e| format!("{}: {}", path.display(), e))
+    }
+
+    fn change(&mut self, file: &str, events: &[Event]) -> Result<(), String> {
+        if self.broken.iter().any(|b| b == file) {
+            return Err(format!("{} can't be read in full, so it is left alone", file));
+        }
+        let path = self.folder.join(file);
+        let before = Before { file: file.to_string(), text: fs::read_to_string(&path).ok() };
+        if events.is_empty() {
+            fs::remove_file(&path).map_err(|e| format!("{}: {}", path.display(), e))?;
+        } else {
+            let all: Vec<&Event> = events.iter().collect();
+            self.write_file(file, &ics::write(&all, zone::seconds().div_euclid(60)))?;
+        }
+        self.undo.push(before);
+        self.reload();
+        Ok(())
+    }
+
+    fn siblings(&self, file: &str) -> Vec<Event> {
+        self.events.iter().filter(|e| e.file == file).cloned().collect()
+    }
+
+    /// Saves a new event, or a changed one, which is known by its file, uid and `instead_of`.
+    pub fn save(&mut self, mut event: Event) -> Result<(), String> {
+        if event.uid.is_empty() {
+            event.uid = new_uid();
+        }
+        if event.file.is_empty() {
+            event.file = file_name(&event.uid);
+        }
+        let file = event.file.clone();
+        let mut all = self.siblings(&file);
+        match all.iter().position(|e| e.uid == event.uid && e.instead_of == event.instead_of) {
+            Some(i) => all[i] = event,
+            None => all.push(event),
+        }
+        self.change(&file, &all)
+    }
+
+    /// Removes an event, and a whole series if it is one.
+    pub fn remove(&mut self, event: &Event) -> Result<(), String> {
+        let file = event.file.clone();
+        let mut all = self.siblings(&file);
+        all.retain(|e| e.uid != event.uid || (event.instead_of.is_some() && e.instead_of != event.instead_of));
+        self.change(&file, &all)
+    }
+
+    /// Removes one occurrence of a series.
+    pub fn remove_one(&mut self, event: &Event, start: i64) -> Result<(), String> {
+        let mut event = event.clone();
+        event.skip.push(start);
+        self.save(event)
+    }
+
+    /// How many changes can be undone.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+
+    pub fn undo(&mut self) -> Result<(), String> {
+        let before = match self.undo.pop() {
+            Some(before) => before,
+            None => return Ok(()),
+        };
+        match &before.text {
+            Some(text) => self.write_file(&before.file, text)?,
+            None => {
+                let _ = fs::remove_file(self.folder.join(before.file.as_str()));
+            }
+        }
+        self.reload();
+        Ok(())
+    }
+
+    /// Takes in the events of a file. Those with a known uid are replaced.
+    pub fn import(&mut self, text: &str) -> Result<(usize, usize), String> {
+        let (events, failed) = ics::read(text, "");
+        let mut groups: Vec<Vec<Event>> = Vec::new();
+        for mut event in events {
+            if event.uid.is_empty() {
+                event.uid = new_uid();
+            }
+            match groups.iter_mut().find(|g| g[0].uid == event.uid) {
+                Some(group) => group.push(event),
+                None => groups.push(vec![event]),
+            }
+        }
+        let mut count = 0;
+        for mut group in groups {
+            let known = self.events.iter().find(|e| e.uid == group[0].uid).map(|e| e.file.clone());
+            let file = known.unwrap_or_else(|| file_name(&group[0].uid));
+            for event in group.iter_mut() {
+                event.file = file.clone();
+            }
+            // The rest of a file that several events share is kept.
+            for other in self.siblings(&file) {
+                if other.uid != group[0].uid {
+                    group.push(other);
+                }
+            }
+            count += 1;
+            let all: Vec<&Event> = group.iter().collect();
+            self.write_file(&file, &ics::write(&all, zone::seconds().div_euclid(60)))?;
+        }
+        self.reload();
+        Ok((count, failed))
+    }
+
+    /// What happens between two times, as (start, which event), in order.
+    pub fn between(&self, from: i64, to: i64) -> Vec<(i64, usize)> {
+        let mut found = Vec::new();
+        for (i, event) in self.events.iter().enumerate() {
+            for start in event.starts(from, to) {
+                found.push((start, i));
+            }
+        }
+        found.sort_by(|a, b| {
+            let (x, y) = (&self.events[a.1], &self.events[b.1]);
+            (!x.all_day, a.0, &x.title).cmp(&(!y.all_day, b.0, &y.title))
+        });
+        found
+    }
+}

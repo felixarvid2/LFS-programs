@@ -1,0 +1,227 @@
+//! The conversation with the agent.
+
+use crate::agent::{Agent, Question, Said, Why};
+use crate::store::Store;
+use crate::suggest::{self, Change, Told};
+use crate::words::Words;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Answer {
+    Open,
+    Yes,
+    No,
+    /// Accepted, and then undone.
+    Undone,
+}
+
+pub enum Entry {
+    Mine(String),
+    Agent(String),
+    Tool(String),
+    Change(Change, Answer),
+    Question(Question, Answer),
+    Problem(String),
+}
+
+pub struct Chat {
+    pub entries: Vec<Entry>,
+    pub agent: Option<Agent>,
+    pub busy: bool,
+    told: Told,
+    /// The whole answer so far, with its blocks.
+    answer: String,
+    /// How many changes could be undone after each accepted one, and its entry.
+    accepted: Vec<(usize, usize)>,
+}
+
+pub fn why(why: &Why, words: Words) -> String {
+    match why {
+        Why::NotInGroup => words
+            .t(
+                "Du får inte prata med agenten än. Kör: sudo usermod -aG ai-users $USER, och logga ut och in.",
+                "You may not talk to the agent yet. Run: sudo usermod -aG ai-users $USER, then log out and in.",
+            )
+            .to_string(),
+        Why::NotInstalled => words
+            .t(
+                "Agenten är inte installerad: /etc/ai/client/goose-secret saknas. Kör system/install-agent.sh.",
+                "The agent isn't installed: /etc/ai/client/goose-secret is missing. Run system/install-agent.sh.",
+            )
+            .to_string(),
+        Why::NotRunning => words
+            .t(
+                "Agenten svarar inte. Kör: sudo systemctl start ai-goose",
+                "The agent doesn't answer. Run: sudo systemctl start ai-goose",
+            )
+            .to_string(),
+        Why::WrongSecret => words
+            .t("Agenten godtog inte hemligheten. Kör system/install-agent.sh igen.", "The agent refused the secret. Run system/install-agent.sh again.")
+            .to_string(),
+        Why::Lost => words.t("Kontakten med agenten bröts. Fråga igen.", "The connection to the agent was lost. Ask again.").to_string(),
+        Why::Said(text) => format!(
+            "{}: {}. {}",
+            words.t("Agenten kunde inte svara", "The agent could not answer"),
+            text,
+            words.t(
+                "Är nätet nere tar den lokala modellen över med: sudo ai-local on",
+                "If the network is down, the local model takes over with: sudo ai-local on"
+            )
+        ),
+    }
+}
+
+impl Chat {
+    pub fn new() -> Chat {
+        Chat { entries: Vec::new(), agent: None, busy: false, told: Vec::new(), answer: String::new(), accepted: Vec::new() }
+    }
+
+    pub fn ask(&mut self, question: &str, store: &Store, now: i64, words: Words) {
+        self.entries.push(Entry::Mine(question.to_string()));
+        self.answer.clear();
+        if self.agent.is_none() {
+            match Agent::connect() {
+                Ok(agent) => self.agent = Some(agent),
+                Err(e) => {
+                    self.entries.push(Entry::Problem(why(&e, words)));
+                    return;
+                }
+            }
+        }
+        let (prompt, told) = suggest::prompt(question, store, now, words);
+        self.told = told;
+        self.busy = true;
+        if let Some(agent) = &mut self.agent {
+            if let Err(e) = agent.ask(prompt) {
+                self.fail(&e, words);
+            }
+        }
+    }
+
+    fn fail(&mut self, e: &Why, words: Words) {
+        self.agent = None;
+        self.close_questions();
+        // Between questions goose may restart, and nobody needs to know.
+        if self.busy {
+            self.busy = false;
+            self.entries.push(Entry::Problem(why(e, words)));
+        }
+    }
+
+    fn close_questions(&mut self) {
+        for entry in self.entries.iter_mut() {
+            if let Entry::Question(_, answer) = entry {
+                if *answer == Answer::Open {
+                    *answer = Answer::No;
+                }
+            }
+        }
+    }
+
+    pub fn stop(&mut self, words: Words) {
+        self.close_questions();
+        if let Some(agent) = &mut self.agent {
+            if let Err(e) = agent.cancel() {
+                self.fail(&e, words);
+            }
+        }
+    }
+
+    /// Takes in what the agent has said. True if there is something new to show.
+    pub fn read(&mut self, words: Words) -> bool {
+        let result = match &mut self.agent {
+            Some(agent) => agent.read(),
+            None => return false,
+        };
+        let all = match result {
+            Ok(all) => all,
+            Err(e) => {
+                self.fail(&e, words);
+                return true;
+            }
+        };
+        let any = !all.is_empty();
+        for said in all {
+            match said {
+                Said::Text(text) => {
+                    self.answer.push_str(&text);
+                    let shown = suggest::shown(&self.answer);
+                    match self.entries.last_mut() {
+                        Some(Entry::Agent(last)) => *last = shown,
+                        _ => {
+                            if !shown.is_empty() {
+                                self.entries.push(Entry::Agent(shown));
+                            }
+                        }
+                    }
+                }
+                Said::Tool(title) => {
+                    self.take_changes(words);
+                    self.entries.push(Entry::Tool(title));
+                }
+                Said::Question(question) => self.entries.push(Entry::Question(question, Answer::Open)),
+                Said::Done => {
+                    self.take_changes(words);
+                    self.busy = false;
+                }
+                Said::Failed(e) => {
+                    self.busy = false;
+                    self.entries.push(Entry::Problem(why(&e, words)));
+                }
+            }
+        }
+        any
+    }
+
+    /// The text up to here is finished, so its suggestions are too.
+    fn take_changes(&mut self, words: Words) {
+        let answer = std::mem::take(&mut self.answer);
+        let (changes, failed) = suggest::changes(&answer, &self.told);
+        for change in changes {
+            self.entries.push(Entry::Change(change, Answer::Open));
+        }
+        if failed > 0 {
+            let text = words.t("Ett förslag från agenten gick inte att förstå.", "A suggestion from the agent made no sense.");
+            self.entries.push(Entry::Problem(text.to_string()));
+        }
+    }
+
+    pub fn answer(&mut self, index: usize, yes: bool, store: &mut Store, words: Words) -> Result<(), String> {
+        let given = if yes { Answer::Yes } else { Answer::No };
+        let mut failed = None;
+        match self.entries.get_mut(index) {
+            Some(Entry::Change(change, answer)) if *answer == Answer::Open => {
+                if yes {
+                    change.apply(store, words)?;
+                    self.accepted.push((store.undo_depth(), index));
+                }
+                *answer = given;
+            }
+            Some(Entry::Question(question, answer)) if *answer == Answer::Open => {
+                *answer = given;
+                if let Some(agent) = &mut self.agent {
+                    failed = agent.answer(question, yes).err();
+                }
+            }
+            _ => {}
+        }
+        if let Some(e) = failed {
+            self.fail(&e, words);
+        }
+        Ok(())
+    }
+
+    /// The change at this depth was undone.
+    pub fn undone(&mut self, depth: usize) {
+        while let Some((at, index)) = self.accepted.last().copied() {
+            if at < depth {
+                break;
+            }
+            self.accepted.pop();
+            if at == depth {
+                if let Some(Entry::Change(_, answer)) = self.entries.get_mut(index) {
+                    *answer = Answer::Undone;
+                }
+            }
+        }
+    }
+}

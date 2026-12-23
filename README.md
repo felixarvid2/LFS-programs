@@ -1,6 +1,6 @@
 # LFS-programs
 
-Fem skrivbordsprogram till [min LFS-dator](https://github.com/felixarvid2/lfs) med COSMIC, skrivna i Rust med libcosmic.
+Sex skrivbordsprogram till [min LFS-dator](https://github.com/felixarvid2/lfs) med COSMIC. Fem är skrivna i Rust med libcosmic, och kalendern i [Rattle](https://github.com/anthropics/rattle).
 
 | | Program | Öppnas med | Gör |
 |---|---|---|---|
@@ -8,6 +8,7 @@ Fem skrivbordsprogram till [min LFS-dator](https://github.com/felixarvid2/lfs) m
 | <img src="programs/ai-viewer/data/lfs.ainative.Viewer.svg" width="40" alt=""> | [**Bildvisare**](#bildvisare) | dubbelklick på en bild | Bläddrar snabbt i mappen, med enkel redigering |
 | <img src="programs/ai-clipboard/data/lfs.ainative.Clipboard.svg" width="40" alt=""> | [**Urklippshistorik**](#urklippshistorik) | Super+V | Söker i det du har kopierat och hoppar över lösenord |
 | <img src="programs/ai-music/data/lfs.ainative.Music.svg" width="40" alt=""> | [**Musik**](#musik) | dubbelklick på en ljudfil | Spelar lokala filer, utan glapp mellan låtarna |
+| <img src="rattle/ai-calendar/data/lfs.ainative.Calendar.svg" width="40" alt=""> | [**Kalender**](#kalender) | startprogrammet, eller dubbelklick på en `.ics`-fil | Månad, vecka och påminnelser, med AI-agenten inbyggd |
 | <img src="programs/ai-calc/data/lfs.ainative.Calc.svg" width="40" alt=""> | [**Miniräknare**](#miniräknare) | en siffra i startprogrammet | Räknar med enheter och valutor |
 
 De har samma utseende som Programbutiken och Systempanelen, följer ljust och mörkt läge och är på svenska eller engelska efter systemets språk. Fönstren ritas av processorn, så grafikkortet från NVIDIA får sova.
@@ -56,6 +57,28 @@ Dra ut ett område, eller välj ett fönster eller hela skärmen i raden längst
 | Ctrl+N | Ny skärmbild |
 
 Från terminalen: `ai-screenshot [area | screen | window] [--edit | --copy | --save]`
+
+## Kalender
+
+![Kalendern med månadsvyn, och agenten som föreslår en ny tid och en ändring](docs/kalender.png)
+
+Månad och vecka med veckonummer och svenska helgdagar, händelser som upprepas, och påminnelser som notiser. Varje händelse är en vanlig `.ics`-fil i `~/.local/share/ai-calendar`.
+
+**Agenten** är datorns egen (goose), samma som i panelen. Öppna den med Ctrl+J och fråga vad som händer, eller be den boka, flytta eller ta bort. Den *föreslår* bara: inget ändras förrän du har godkänt det, och Ctrl+Z ångrar.
+
+Med varje fråga skickas titel, tid och plats för händelserna från förra veckan till tre månader framåt till agentens modell. Anteckningar skickas aldrig.
+
+| Tangent | Gör |
+|---|---|
+| Ctrl+J | Fråga agenten |
+| N | Ny händelse |
+| M, V, T | Månad, vecka, i dag |
+| Piltangenter, Page Up, Page Down | Bläddra |
+| Ctrl+S, Ctrl+Z | Spara, ångra |
+
+Från terminalen: `ai-calendar [list | add | ask | import]`, till exempel `ai-calendar ask "vad händer i morgon?"`
+
+Den installeras för sig, eftersom Rattles kompilator först måste byggas. Se [rattle/README.md](rattle/README.md).
 
 ## Bildvisare
 
@@ -137,15 +160,16 @@ Anteckningarna är ett läge i texteditorn [Kladd](https://github.com/felixarvid
 
 ## Vad som är provat
 
-Programmen är klickade igenom i COSMIC:s fönsterhanterare i en container, i ljust och mörkt läge och i dubbel skala, och ljudet är inspelat och mätt. **De är inte provade på laptopen än.** Det som återstår där är ljudkortet, flera skärmar, mediatangenterna och notisen efter en skärmbild.
+Kalendern är inte färdigprovad, se [rattle/README.md](rattle/README.md#vad-som-är-provat). De andra programmen är klickade igenom i COSMIC:s fönsterhanterare i en container, i ljust och mörkt läge och i dubbel skala, och ljudet är inspelat och mätt. **De är inte provade på laptopen än.** Det som återstår där är ljudkortet, flera skärmar, mediatangenterna och notisen efter en skärmbild.
 
 ## Koden
 
 | Katalog | Innehåll |
 |---|---|
-| `programs/` | De fem programmen, med ikon och `.desktop`-fil |
+| `programs/` | De fem programmen i Rust, med ikon och `.desktop`-fil |
 | `crates/picture` | Läsa, visa, redigera och spara bilder, hitta känsliga delar och läsa text |
 | `crates/shared` | Språk, inställningar, sökning och annat som programmen delar |
+| `rattle/` | Kalendern, med byggskript och recept |
 | `system/` | Användartjänsten för urklipp och genvägen Super+V |
 
 `cargo test --workspace` kör testerna.

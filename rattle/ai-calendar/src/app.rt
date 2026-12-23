@@ -1,0 +1,644 @@
+//! The window's state, and what each click and key does.
+
+use crate::chat::Chat;
+use crate::event::{DAY, Event};
+use crate::form::{FIELDS, Field, Form, Line};
+use crate::keys::{self, Key};
+use crate::look::Look;
+use crate::paint::Rect;
+use crate::store::Store;
+use crate::window::{Cursor, Input, Window};
+use crate::words::Words;
+use crate::{os, view, zone};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View {
+    Month,
+    Week,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Panel {
+    Hidden,
+    Day,
+    Form,
+    Agent,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Act {
+    Nothing,
+    Drag,
+    Edge(u32),
+    Minimize,
+    Maximize,
+    Close,
+    Today,
+    Step(i64),
+    View(View),
+    Panel(Panel),
+    Day(i64),
+    New,
+    NewAt(i64),
+    Open(usize, i64),
+    Focus(Field),
+    AllDay,
+    Repeat(usize),
+    Remind(Option<i64>),
+    Color(usize),
+    Save,
+    Cancel,
+    Delete,
+    DeleteOne,
+    Undo,
+    Send,
+    Stop,
+    Suggest(&'static str),
+    Answer(usize, bool),
+}
+
+/// A place in the window that can be clicked.
+pub struct Hit {
+    pub area: Rect,
+    pub act: Act,
+}
+
+/// Where a text field was drawn, so that a click can place the cursor.
+pub struct FieldBox {
+    pub field: Field,
+    pub area: Rect,
+}
+
+pub struct App {
+    pub store: Store,
+    pub words: Words,
+    pub look: Look,
+    pub chat: Chat,
+    pub view: View,
+    pub panel: Panel,
+    /// The day that is chosen. The month or the week around it is shown.
+    pub day: i64,
+    pub now: i64,
+    pub form: Option<Form>,
+    pub ask: Line,
+    pub focus: Option<Field>,
+    pub toast: Option<(String, bool, Instant)>,
+    pub hits: Vec<Hit>,
+    pub boxes: Vec<FieldBox>,
+    pub mouse: (f64, f64),
+    /// How far the hours of the week and the panel are scrolled, and how far they can be.
+    pub week_scroll: f64,
+    pub week_room: f64,
+    pub week_area: Rect,
+    pub panel_scroll: f64,
+    pub panel_room: f64,
+    pub panel_area: Rect,
+    /// The conversation follows its end until the user scrolls up.
+    pub follow: bool,
+    /// What was drawn has to be drawn once more.
+    pub again: bool,
+    pub size: (f64, f64),
+    pub square: bool,
+    pub active: bool,
+    pub maximized: bool,
+}
+
+const LEFT_BUTTON: u32 = 0x110;
+const EMPTY: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+
+pub fn run(store: Store, words: Words, message: Option<String>) -> Result<(), String> {
+    let title = words.t("Kalender", "Calendar");
+    let mut window = Window::open(title, "lfs.ainative.Calendar", 1120, 740, (360, 420)).map_err(|e| e.to_string())?;
+    let now = zone::now();
+    let mut app = App {
+        store,
+        words,
+        look: Look::read(),
+        chat: Chat::new(),
+        view: View::Month,
+        panel: Panel::Day,
+        day: now.div_euclid(DAY),
+        now,
+        form: None,
+        ask: Line::default(),
+        focus: None,
+        toast: message.map(|m| (m, false, Instant::now() + Duration::from_secs(6))),
+        hits: Vec::new(),
+        boxes: Vec::new(),
+        mouse: (-1.0, -1.0),
+        week_scroll: 7.0 * view::HOUR - 12.0,
+        week_room: 0.0,
+        week_area: EMPTY,
+        panel_scroll: 0.0,
+        panel_room: 0.0,
+        panel_area: EMPTY,
+        follow: true,
+        again: false,
+        size: (0.0, 0.0),
+        square: false,
+        active: true,
+        maximized: false,
+    };
+    if let Some(first) = app.store.broken.first() {
+        let text = format!("{}: {}", words.t("Gick inte att läsa", "Could not be read"), first);
+        app.toast = Some((text, false, Instant::now() + Duration::from_secs(10)));
+    }
+    let mut dirty = true;
+    loop {
+        if dirty && window.can_draw() {
+            app.size = (window.width as f64, window.height as f64);
+            app.square = window.maximized || window.tiled;
+            app.maximized = window.maximized;
+            app.active = window.active;
+            let font = app.look.font.clone();
+            // Without memory for the picture there is nothing to do but try again.
+            app.again = false;
+            let drawn = window.draw(&font, |paint| view::draw(&mut app, paint));
+            dirty = !drawn || app.again;
+            app.aim(&mut window);
+        }
+        window.flush();
+
+        let mut fds = vec![window.fd()];
+        if let Some(agent) = &app.chat.agent {
+            fds.push(agent.fd());
+        }
+        // Each minute the line that shows the time moves.
+        let mut timeout = 60_000 - (zone::seconds() % 60 * 1000) as i32 + 50;
+        if let Some(time) = window.until_repeat() {
+            timeout = timeout.min(time);
+        }
+        if let Some(toast) = &app.toast {
+            timeout = timeout.min(toast.2.saturating_duration_since(Instant::now()).as_millis() as i32 + 10);
+        }
+        let ready = os::wait(&fds, timeout);
+
+        let mut inputs = Vec::new();
+        if ready[0] {
+            window.read(&mut inputs);
+        }
+        window.repeat_key(&mut inputs);
+        if !window.is_open() {
+            return Err(words.t("kontakten med skrivbordet bröts", "the connection to the desktop was lost").to_string());
+        }
+        if ready.get(1) == Some(&true) && app.chat.read(words) {
+            dirty = true;
+        }
+        let was_active = app.active;
+        for input in inputs {
+            dirty = true;
+            if matches!(input, Input::Close) {
+                return Ok(());
+            }
+            if !app.input(input, &mut window) {
+                return Ok(());
+            }
+        }
+        if window.active && !was_active {
+            // Settings and files may have changed while the user was elsewhere.
+            app.look = Look::read();
+            app.store.refresh();
+        }
+        let now = zone::now();
+        if now != app.now {
+            if app.day == app.now.div_euclid(DAY) && app.form.is_none() {
+                app.day = now.div_euclid(DAY);
+            }
+            app.now = now;
+            app.store.refresh();
+            dirty = true;
+        }
+        if app.toast.as_ref().map(|t| Instant::now() >= t.2) == Some(true) {
+            app.toast = None;
+            dirty = true;
+        }
+    }
+}
+
+impl App {
+    pub fn is_over(&self, area: Rect) -> bool {
+        area.has(self.mouse.0, self.mouse.1)
+    }
+
+    fn hit(&self) -> Option<Act> {
+        // What was drawn last is on top.
+        self.hits.iter().rev().find(|h| h.area.has(self.mouse.0, self.mouse.1)).map(|h| h.act.clone())
+    }
+
+    fn aim(&self, window: &mut Window) {
+        let cursor = match self.hit() {
+            Some(Act::Focus(_)) => Cursor::Text,
+            Some(Act::Edge(edge)) => match edge {
+                1 => Cursor::North,
+                2 => Cursor::South,
+                4 => Cursor::West,
+                5 => Cursor::NorthWest,
+                6 => Cursor::SouthWest,
+                8 => Cursor::East,
+                9 => Cursor::NorthEast,
+                _ => Cursor::SouthEast,
+            },
+            None | Some(Act::Nothing | Act::Drag | Act::Day(_) | Act::NewAt(_)) => Cursor::Arrow,
+            Some(_) => Cursor::Hand,
+        };
+        if cursor != window.cursor() {
+            window.show_cursor(cursor);
+        }
+    }
+
+    fn say(&mut self, text: String, undo: bool) {
+        self.toast = Some((text, undo, Instant::now() + Duration::from_secs(5)));
+    }
+
+    /// After a change to the store: what went wrong, or what was done.
+    fn done(&mut self, result: Result<(), String>, text: &'static str) {
+        match result {
+            Ok(()) => self.say(text.to_string(), true),
+            Err(e) => self.say(format!("{}: {}", self.words.t("Det gick inte", "That failed"), e), false),
+        }
+    }
+
+    /// False when the window should close.
+    fn input(&mut self, input: Input, window: &mut Window) -> bool {
+        match input {
+            Input::Pointer(x, y) => {
+                self.mouse = (x, y);
+                self.aim(window);
+            }
+            Input::PointerLeft => self.mouse = (-1.0, -1.0),
+            Input::Press(LEFT_BUTTON) => {
+                if let Some(act) = self.hit() {
+                    return self.act(act, window);
+                }
+            }
+            Input::Scroll(amount) => {
+                if self.is_over(self.panel_area) {
+                    self.scroll_panel(amount * 3.0);
+                } else if self.is_over(self.week_area) {
+                    self.week_scroll = (self.week_scroll + amount * 3.0).clamp(0.0, self.week_room);
+                } else if self.view == View::Month && self.panel_area != EMPTY {
+                    // One notch of a wheel is 15, and a touchpad gives many small ones.
+                    if amount.abs() >= 10.0 {
+                        self.step(if amount > 0.0 { 1 } else { -1 });
+                    }
+                }
+            }
+            Input::Key(key) => return self.key(key, window),
+            _ => {}
+        }
+        true
+    }
+
+    fn scroll_panel(&mut self, by: f64) {
+        self.panel_scroll = (self.panel_scroll + by).clamp(0.0, self.panel_room);
+        self.follow = self.panel_scroll >= self.panel_room - 2.0;
+    }
+
+    fn line(&mut self) -> Option<&mut Line> {
+        match self.focus {
+            None => None,
+            Some(Field::Ask) => Some(&mut self.ask),
+            Some(field) => match &mut self.form {
+                Some(form) => Some(form.line(field)),
+                None => None,
+            },
+        }
+    }
+
+    fn write(&mut self, text: &str) {
+        let many = self.focus == Some(Field::Notes);
+        let text: String = text.replace("\r\n", "\n").chars().map(|c| if c == '\n' && many { c } else if c.is_control() { ' ' } else { c }).collect();
+        if let Some(line) = self.line() {
+            line.insert(&text);
+        }
+    }
+
+    pub fn show_panel(&mut self, panel: Panel) {
+        self.panel = panel;
+        self.panel_scroll = 0.0;
+        self.follow = true;
+        self.focus = match panel {
+            Panel::Agent => Some(Field::Ask),
+            Panel::Form => Some(Field::Title),
+            _ => None,
+        };
+        if panel != Panel::Form {
+            self.form = None;
+        }
+    }
+
+    /// Goes a month or a week forwards or backwards.
+    /// Without room for both, the panel covers the calendar.
+    pub fn is_narrow(&self) -> bool {
+        self.size.0 < 760.0
+    }
+
+    fn set_view(&mut self, view: View) {
+        self.view = view;
+        if self.is_narrow() && self.panel == Panel::Day {
+            self.show_panel(Panel::Hidden);
+        }
+    }
+
+    fn step(&mut self, by: i64) {
+        self.day = match self.view {
+            _ if self.is_narrow() && self.panel == Panel::Day => self.day + by,
+            View::Week => self.day + 7 * by,
+            View::Month => {
+                let d = dates::date(self.day);
+                let (year, month) = dates::add_months(d.year, d.month, by);
+                dates::number(year, month, d.day.min(dates::days_in_month(year, month)))
+            }
+        };
+        self.choose(self.day);
+    }
+
+    fn choose(&mut self, day: i64) {
+        // Year 1 to 9999, as the files can hold.
+        self.day = day.clamp(-719162, 2932896);
+        if self.panel == Panel::Day {
+            self.panel_scroll = 0.0;
+        }
+    }
+
+    fn open_new(&mut self, start: i64) {
+        self.form = Some(Form::new(Event::new(start, start + 60), start, true));
+        self.show_panel_with_form();
+    }
+
+    fn show_panel_with_form(&mut self) {
+        let form = self.form.take();
+        self.show_panel(Panel::Form);
+        self.form = form;
+    }
+
+    /// A new event on the chosen day: at the next hour if that is today, else at nine.
+    fn new_event(&mut self) {
+        let today = self.now.div_euclid(DAY);
+        let clock = if self.day == today { ((self.now.rem_euclid(DAY)) / 60 + 1).min(23) * 60 } else { 9 * 60 };
+        self.open_new(self.day * DAY + clock);
+    }
+
+    fn save(&mut self) {
+        let words = self.words;
+        let result = match &self.form {
+            Some(form) => form.finish(words),
+            None => return,
+        };
+        match result {
+            Err(text) => {
+                if let Some(form) = &mut self.form {
+                    form.error = text;
+                }
+            }
+            Ok(event) => {
+                let day = self.form.as_ref().and_then(|f| f.start()).unwrap_or(event.start).div_euclid(DAY);
+                let result = self.store.save(event);
+                if result.is_ok() {
+                    self.day = day;
+                    self.show_panel(Panel::Day);
+                }
+                self.done(result, words.t("Sparat", "Saved"));
+            }
+        }
+    }
+
+    fn delete(&mut self, one: bool) {
+        let words = self.words;
+        let (event, start) = match &self.form {
+            Some(form) if !form.is_new => (form.event.clone(), form.occurrence),
+            _ => return,
+        };
+        let result = if one { self.store.remove_one(&event, start) } else { self.store.remove(&event) };
+        if result.is_ok() {
+            self.show_panel(Panel::Day);
+        }
+        self.done(result, words.t("Borttaget", "Removed"));
+    }
+
+    fn send(&mut self) {
+        let question = self.ask.text.trim().to_string();
+        if question.is_empty() || self.chat.busy {
+            return;
+        }
+        self.ask.clear();
+        self.follow = true;
+        self.chat.ask(&question, &self.store, self.now, self.words);
+    }
+
+    fn focus_on(&mut self, field: Field) {
+        if let (Some(old), Some(form)) = (self.focus, &mut self.form) {
+            form.leave(old);
+        }
+        self.focus = Some(field);
+    }
+
+    fn act(&mut self, act: Act, window: &mut Window) -> bool {
+        let words = self.words;
+        match act {
+            Act::Nothing => {}
+            Act::Drag => window.drag(),
+            Act::Edge(edge) => window.drag_edge(edge),
+            Act::Minimize => window.minimize(),
+            Act::Maximize => window.toggle_maximized(),
+            Act::Close => return false,
+            Act::Today => self.choose(self.now.div_euclid(DAY)),
+            Act::Step(by) => self.step(by),
+            Act::View(view) => self.set_view(view),
+            Act::Panel(panel) => self.show_panel(if self.panel == panel { Panel::Hidden } else { panel }),
+            Act::Day(day) => {
+                self.choose(day);
+                if self.panel != Panel::Agent {
+                    self.show_panel(Panel::Day);
+                }
+            }
+            Act::New => self.new_event(),
+            Act::NewAt(start) => {
+                self.choose(start.div_euclid(DAY));
+                self.open_new(start);
+            }
+            Act::Open(index, start) => {
+                if let Some(event) = self.store.events.get(index) {
+                    self.form = Some(Form::new(event.clone(), start, false));
+                    self.show_panel_with_form();
+                }
+            }
+            Act::Focus(field) => {
+                self.focus_on(field);
+                let area = self.boxes.iter().find(|b| b.field == field).map(|b| b.area);
+                if let Some(area) = area {
+                    let (x, y) = (self.mouse.0 - area.x, self.mouse.1 - area.y);
+                    let font = self.look.font.clone();
+                    let many = field == Field::Notes || field == Field::Ask;
+                    if let Some(line) = self.line() {
+                        line.at = view::index_at(&line.text, &font, if many { area.w } else { 0.0 }, x, y);
+                    }
+                }
+            }
+            Act::AllDay => {
+                if let Some(form) = &mut self.form {
+                    form.all_day = !form.all_day;
+                    form.leave(Field::Day);
+                }
+            }
+            Act::Repeat(index) => {
+                if let Some(form) = &mut self.form {
+                    form.repeat = index;
+                }
+            }
+            Act::Remind(minutes) => {
+                if let Some(form) = &mut self.form {
+                    form.remind = minutes;
+                }
+            }
+            Act::Color(color) => {
+                if let Some(form) = &mut self.form {
+                    form.color = color;
+                }
+            }
+            Act::Save => self.save(),
+            Act::Cancel => self.show_panel(Panel::Day),
+            Act::Delete => self.delete(false),
+            Act::DeleteOne => self.delete(true),
+            Act::Undo => self.undo(),
+            Act::Send => self.send(),
+            Act::Stop => self.chat.stop(words),
+            Act::Suggest(text) => {
+                self.ask = Line::new(text);
+                self.send();
+            }
+            Act::Answer(index, yes) => {
+                if let Err(e) = self.chat.answer(index, yes, &mut self.store, words) {
+                    self.say(e, false);
+                }
+            }
+        }
+        true
+    }
+
+    fn undo(&mut self) {
+        let depth = self.store.undo_depth();
+        if depth > 0 {
+            let result = self.store.undo();
+            self.toast = None;
+            match result {
+                Ok(()) => {
+                    self.chat.undone(depth);
+                    self.say(self.words.t("Ångrat", "Undone").to_string(), false);
+                }
+                Err(e) => self.say(e, false),
+            }
+        }
+    }
+
+    fn key(&mut self, key: Key, window: &mut Window) -> bool {
+        let letter = char::from_u32(key.sym).map(|c| c.to_ascii_lowercase()).unwrap_or(' ');
+        if key.ctrl {
+            match letter {
+                'q' | 'w' => return false,
+                'j' => {
+                    self.show_panel(if self.panel == Panel::Agent { Panel::Day } else { Panel::Agent });
+                    return true;
+                }
+                'n' => {
+                    self.new_event();
+                    return true;
+                }
+                's' => {
+                    self.save();
+                    return true;
+                }
+                'z' if self.form.is_none() => {
+                    self.undo();
+                    return true;
+                }
+                'v' if self.focus.is_some() => {
+                    if let Some(text) = window.paste() {
+                        self.write(&text);
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        match self.focus {
+            Some(field) => self.key_in_field(key, field),
+            None => self.key_in_calendar(key, letter),
+        }
+        true
+    }
+
+    fn key_in_field(&mut self, key: Key, field: Field) {
+        let enter = key.sym == keys::ENTER || key.sym == keys::KEYPAD_ENTER;
+        if key.sym == keys::ESCAPE {
+            self.show_panel(Panel::Day);
+        } else if enter && field == Field::Ask {
+            self.send();
+        } else if enter && field == Field::Notes && !key.ctrl {
+            self.write("\n");
+        } else if enter {
+            self.focus_on(field);
+            self.save();
+        } else if (key.sym == keys::TAB || key.sym == keys::BACK_TAB) && field != Field::Ask {
+            self.next_field(field, key.shift || key.sym == keys::BACK_TAB);
+        } else if key.sym == keys::UP || key.sym == keys::DOWN {
+            let by = if key.sym == keys::UP { 1 } else { -1 };
+            if field == Field::Ask {
+                self.scroll_panel(-40.0 * by as f64);
+            } else if let Some(form) = &mut self.form {
+                form.step(field, by);
+            }
+        } else if let Some(line) = self.line() {
+            match key.sym {
+                keys::BACKSPACE => line.back(key.ctrl),
+                keys::DELETE => line.delete(),
+                keys::LEFT => line.left(key.ctrl),
+                keys::RIGHT => line.right(key.ctrl),
+                keys::HOME => line.at = 0,
+                keys::END => line.at = line.text.len(),
+                _ => line.insert(&key.text),
+            }
+        }
+    }
+
+    fn next_field(&mut self, field: Field, back: bool) {
+        let all_day = self.form.as_ref().map(|f| f.all_day) == Some(true);
+        let count = FIELDS.len();
+        let mut i = FIELDS.iter().position(|f| *f == field).unwrap_or(0);
+        loop {
+            i = (i + if back { count - 1 } else { 1 }) % count;
+            if !(all_day && (FIELDS[i] == Field::Clock || FIELDS[i] == Field::EndClock)) {
+                break;
+            }
+        }
+        self.focus_on(FIELDS[i]);
+        if let Some(line) = self.line() {
+            line.at = line.text.len();
+        }
+    }
+
+    fn key_in_calendar(&mut self, key: Key, letter: char) {
+        match key.sym {
+            keys::LEFT => self.choose(self.day - 1),
+            keys::RIGHT => self.choose(self.day + 1),
+            keys::UP if self.view == View::Month => self.choose(self.day - 7),
+            keys::DOWN if self.view == View::Month => self.choose(self.day + 7),
+            keys::UP => self.week_scroll = (self.week_scroll - view::HOUR).max(0.0),
+            keys::DOWN => self.week_scroll = (self.week_scroll + view::HOUR).min(self.week_room),
+            keys::PAGE_UP => self.step(-1),
+            keys::PAGE_DOWN => self.step(1),
+            keys::HOME => self.choose(self.now.div_euclid(DAY)),
+            keys::ENTER | keys::KEYPAD_ENTER => self.new_event(),
+            keys::ESCAPE if self.is_narrow() && self.panel == Panel::Day => self.show_panel(Panel::Hidden),
+            keys::ESCAPE => self.show_panel(Panel::Day),
+            _ => match letter {
+                'n' => self.new_event(),
+                'm' => self.set_view(View::Month),
+                'v' => self.set_view(View::Week),
+                't' | 'i' => self.choose(self.now.div_euclid(DAY)),
+                _ => {}
+            },
+        }
+    }
+}

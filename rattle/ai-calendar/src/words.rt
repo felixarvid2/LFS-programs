@@ -1,0 +1,99 @@
+//! Swedish or English, by the system's language.
+
+use crate::event::{DAY, Event, clock_text};
+
+#[derive(Clone, Copy)]
+pub struct Words {
+    pub sv: bool,
+}
+
+const MONTHS_SV: [&str; 12] =
+    ["januari", "februari", "mars", "april", "maj", "juni", "juli", "augusti", "september", "oktober", "november", "december"];
+const MONTHS_EN: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const DAYS_SV: [&str; 7] = ["måndag", "tisdag", "onsdag", "torsdag", "fredag", "lördag", "söndag"];
+const DAYS_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+impl Words {
+    pub fn new() -> Words {
+        for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(value) = std::env::var(name) {
+                if !value.is_empty() {
+                    return Words { sv: value.starts_with("sv") };
+                }
+            }
+        }
+        Words { sv: false }
+    }
+
+    pub fn t(&self, sv: &'static str, en: &'static str) -> &'static str {
+        if self.sv { sv } else { en }
+    }
+
+    pub fn month(&self, month: i64) -> &'static str {
+        let i = (month - 1).rem_euclid(12) as usize;
+        self.t(MONTHS_SV[i], MONTHS_EN[i])
+    }
+
+    pub fn weekday(&self, weekday: i64) -> &'static str {
+        let i = weekday.rem_euclid(7) as usize;
+        self.t(DAYS_SV[i], DAYS_EN[i])
+    }
+
+    pub fn short_weekday(&self, weekday: i64) -> String {
+        self.weekday(weekday).chars().take(3).collect()
+    }
+
+    /// "onsdag 23 december"
+    pub fn day(&self, day: i64) -> String {
+        let d = dates::date(day);
+        format!("{} {} {}", self.weekday(dates::weekday(day)), d.day, self.month(d.month))
+    }
+
+    pub fn repeat(&self, index: usize) -> &'static str {
+        match index {
+            0 => self.t("Aldrig", "Never"),
+            1 => self.t("Varje dag", "Daily"),
+            2 => self.t("Vardagar", "Weekdays"),
+            3 => self.t("Varje vecka", "Weekly"),
+            4 => self.t("Varannan vecka", "Every other week"),
+            5 => self.t("Varje månad", "Monthly"),
+            6 => self.t("Varje år", "Yearly"),
+            _ => self.t("Egen regel", "Its own rule"),
+        }
+    }
+
+    pub fn remind(&self, minutes: Option<i64>) -> String {
+        match minutes {
+            None => self.t("Ingen", "None").to_string(),
+            Some(0) => self.t("Vid start", "At start").to_string(),
+            Some(n) if n % DAY == 0 => format!("{} {}", n / DAY, if n == DAY { self.t("dag", "day") } else { self.t("dagar", "days") }),
+            Some(n) if n % 60 == 0 => format!("{} {}", n / 60, self.t("tim", "h")),
+            Some(n) => format!("{} min", n),
+        }
+    }
+
+    /// When an occurrence that starts at `start` is: "09:00–10:00", or with days if it is long.
+    pub fn when(&self, event: &Event, start: i64) -> String {
+        let end = start + event.length();
+        let first = start.div_euclid(DAY);
+        let last = (end - 1).max(start).div_euclid(DAY);
+        let short = |day: i64| {
+            let d = dates::date(day);
+            let month: String = self.month(d.month).chars().take(3).collect();
+            format!("{} {}", d.day, month)
+        };
+        match (event.all_day, first == last) {
+            (true, true) => self.t("Hela dagen", "All day").to_string(),
+            (true, false) => format!("{} – {}", short(first), short(last)),
+            (false, true) if end == start => clock_text(start),
+            (false, true) => format!("{}–{}", clock_text(start), clock_text(end)),
+            (false, false) => format!("{} {} – {} {}", short(first), clock_text(start), short(end.div_euclid(DAY)), clock_text(end)),
+        }
+    }
+
+    pub fn holiday(&self, day: i64) -> Option<(&'static str, bool)> {
+        // The holidays are Sweden's, in whatever language.
+        dates::holiday(day).map(|(sv, en, free)| (self.t(sv, en), free))
+    }
+}

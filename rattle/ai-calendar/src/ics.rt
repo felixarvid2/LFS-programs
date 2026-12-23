@@ -1,0 +1,562 @@
+//! Reading and writing iCalendar files (RFC 5545).
+//!
+//! What this program writes has no time zone: 09:00 is 09:00 where you are.
+//! Times in UTC or another zone are turned into the clock on the wall as they
+//! are read.
+
+use crate::event::{DAY, Event, Every, Repeat};
+use crate::zone;
+
+pub const COLORS: usize = 6;
+/// CSS names, as RFC 7986 wants. The window has its own shades of them.
+const COLOR_NAMES: [&str; 6] = ["turquoise", "royalblue", "mediumseagreen", "orange", "tomato", "mediumpurple"];
+const WEEKDAYS: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
+
+struct Line {
+    /// In capitals.
+    name: String,
+    params: String,
+    value: String,
+    raw: String,
+}
+
+fn split_line(raw: &str) -> Option<Line> {
+    let mut quoted = false;
+    let mut colon = None;
+    let mut semicolon = None;
+    for (i, c) in raw.char_indices() {
+        if c == '"' {
+            quoted = !quoted;
+        } else if c == ';' && !quoted && semicolon.is_none() {
+            semicolon = Some(i);
+        } else if c == ':' && !quoted {
+            colon = Some(i);
+            break;
+        }
+    }
+    let colon = colon?;
+    let name_end = semicolon.unwrap_or(colon);
+    let params = if name_end < colon { raw[name_end + 1..colon].to_string() } else { String::new() };
+    Some(Line {
+        name: raw[..name_end].to_uppercase(),
+        params,
+        value: raw[colon + 1..].to_string(),
+        raw: raw.to_string(),
+    })
+}
+
+fn param(params: &str, name: &str) -> Option<String> {
+    for part in params.split(';') {
+        if let Some((key, value)) = part.split_once('=') {
+            if key.eq_ignore_ascii_case(name) {
+                return Some(value.trim_matches('"').to_string());
+            }
+        }
+    }
+    None
+}
+
+/// A long line goes on after a line break and a space.
+fn unfold(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let rest = line.strip_prefix(' ').or_else(|| line.strip_prefix('\t'));
+        match (rest, lines.last_mut()) {
+            (Some(rest), Some(last)) => last.push_str(rest),
+            _ => lines.push(line.to_string()),
+        }
+    }
+    lines
+}
+
+fn unescape(text: &str) -> String {
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in text.chars() {
+        if escaped {
+            out.push(if c == 'n' || c == 'N' { '\n' } else { c });
+            escaped = false;
+        } else if c == '\\' {
+            escaped = true;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            ';' => out.push_str("\\;"),
+            ',' => out.push_str("\\,"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// "20261224", "20261224T093000" and the same with a Z.
+fn read_stamp(value: &str, zone_name: Option<&str>) -> Option<(i64, bool)> {
+    let value = value.trim();
+    let number = |from: usize, to: usize| -> Option<i64> {
+        let part = value.get(from..to)?;
+        if part.bytes().all(|b| b.is_ascii_digit()) { part.parse::<i64>().ok() } else { None }
+    };
+    let (year, month, day) = (number(0, 4)?, number(4, 6)?, number(6, 8)?);
+    if year < 1 || month < 1 || month > 12 || day < 1 || day > dates::days_in_month(year, month) {
+        return None;
+    }
+    let midnight = dates::number(year, month, day) * DAY;
+    if value.len() == 8 {
+        return Some((midnight, true));
+    }
+    if value.get(8..9) != Some("T") {
+        return None;
+    }
+    let (hour, minute) = (number(9, 11)?, number(11, 13)?);
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    let time = midnight + hour * 60 + minute;
+    if value.ends_with('Z') {
+        return Some((zone::from_utc(time), false));
+    }
+    match zone_name {
+        Some(name) => Some((zone::from_zone(time, name), false)),
+        None => Some((time, false)),
+    }
+}
+
+fn line_stamp(line: &Line) -> Option<(i64, bool)> {
+    let zone_name = param(&line.params, "TZID");
+    read_stamp(&line.value, zone_name.as_deref())
+}
+
+/// "PT1H30M", "-P1D" and "P2W", as minutes.
+fn read_duration(value: &str) -> Option<i64> {
+    let value = value.trim();
+    let negative = value.starts_with('-');
+    let rest = value.trim_start_matches(|c| c == '+' || c == '-').strip_prefix('P')?;
+    let mut total = 0;
+    let mut number = 0i64;
+    for c in rest.chars() {
+        match c {
+            '0'..='9' => {
+                if number > 1_000_000 {
+                    return None;
+                }
+                number = number * 10 + (c as i64 - '0' as i64);
+            }
+            'T' => {}
+            'W' | 'D' | 'H' | 'M' | 'S' => {
+                total += match c {
+                    'W' => number * 7 * DAY,
+                    'D' => number * DAY,
+                    'H' => number * 60,
+                    'M' => number,
+                    _ => number / 60,
+                };
+                number = 0;
+            }
+            _ => return None,
+        }
+    }
+    Some(if negative { -total } else { total })
+}
+
+fn weekday_of(text: &str) -> Option<i64> {
+    WEEKDAYS.iter().position(|w| *w == text).map(|i| i as i64)
+}
+
+/// None if this program can't follow the rule exactly.
+fn read_rule(value: &str, start: i64) -> Option<Repeat> {
+    let first = dates::date(start.div_euclid(DAY));
+    let mut every = None;
+    let mut rule = Repeat::simple(Every::Day, 1);
+    let mut by_day = String::new();
+    let mut by_month_day = false;
+    let mut by_month = false;
+    for part in value.trim().to_uppercase().split(';') {
+        let (key, value) = part.split_once('=')?;
+        match key {
+            "FREQ" => {
+                every = Some(match value {
+                    "DAILY" => Every::Day,
+                    "WEEKLY" => Every::Week,
+                    "MONTHLY" => Every::Month,
+                    "YEARLY" => Every::Year,
+                    _ => return None,
+                })
+            }
+            "INTERVAL" => rule.interval = value.parse::<i64>().ok().filter(|n| *n > 0 && *n < 10_000)?,
+            "COUNT" => rule.count = Some(value.parse::<i64>().ok().filter(|n| *n > 0)?),
+            "UNTIL" => {
+                let (time, whole_day) = read_stamp(value, None)?;
+                rule.until = Some(if whole_day { time + DAY - 1 } else { time });
+            }
+            "BYDAY" => by_day = value.to_string(),
+            "BYMONTHDAY" => {
+                if value.parse::<i64>().ok()? != first.day {
+                    return None;
+                }
+                by_month_day = true;
+            }
+            "BYMONTH" => {
+                if value.parse::<i64>().ok()? != first.month {
+                    return None;
+                }
+                by_month = true;
+            }
+            // Weeks start on Monday here. It only matters every other week.
+            "WKST" => {
+                if value != "MO" {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    rule.every = every?;
+    if (by_month_day && rule.every != Every::Month && rule.every != Every::Year)
+        || (by_month && rule.every != Every::Year)
+        || (by_month_day && !by_day.is_empty())
+    {
+        return None;
+    }
+    if !by_day.is_empty() {
+        match rule.every {
+            Every::Week => {
+                for day in by_day.split(',') {
+                    rule.weekdays |= 1u8 << weekday_of(day)?;
+                }
+            }
+            Every::Day if rule.interval == 1 => {
+                for day in by_day.split(',') {
+                    rule.weekdays |= 1u8 << weekday_of(day)?;
+                }
+                rule.every = Every::Week;
+            }
+            Every::Month => {
+                let split = by_day.len().checked_sub(2)?;
+                let weekday = weekday_of(by_day.get(split..)?)?;
+                let nth = by_day.get(..split)?.trim_start_matches('+').parse::<i64>().ok()?;
+                if nth == 0 || nth < -5 || nth > 5 {
+                    return None;
+                }
+                rule.nth = Some((nth, weekday));
+            }
+            _ => return None,
+        }
+    }
+    Some(rule)
+}
+
+/// All events in a file. One that can't be read is left out, and counted.
+pub fn read(text: &str, file: &str) -> (Vec<Event>, usize) {
+    let mut events = Vec::new();
+    let mut failed = 0;
+    let mut current: Option<Vec<Line>> = None;
+    for raw in unfold(text) {
+        let line = match split_line(&raw) {
+            Some(line) => line,
+            None => continue,
+        };
+        let is_event = line.value.eq_ignore_ascii_case("VEVENT");
+        if line.name == "BEGIN" && is_event {
+            current = Some(Vec::new());
+        } else if line.name == "END" && is_event {
+            if let Some(lines) = current.take() {
+                match read_event(lines, file) {
+                    Some(event) => events.push(event),
+                    None => failed += 1,
+                }
+            }
+        } else if let Some(lines) = &mut current {
+            lines.push(line);
+        }
+    }
+    (events, failed)
+}
+
+fn read_event(lines: Vec<Line>, file: &str) -> Option<Event> {
+    let mut event = Event::new(0, 0);
+    event.file = file.to_string();
+    let mut start = None;
+    let mut end = None;
+    let mut duration = None;
+    let mut rule = String::new();
+    let mut alarm: Vec<Line> = Vec::new();
+    // The alarms of a file are nested in the event.
+    let mut inside: Vec<String> = Vec::new();
+    for line in lines {
+        if line.name == "BEGIN" {
+            inside.push(line.value.to_uppercase());
+        }
+        if !inside.is_empty() {
+            let ends = line.name == "END";
+            alarm.push(line);
+            if ends {
+                inside.pop();
+                if inside.is_empty() {
+                    keep_alarm(&mut event, &alarm);
+                    alarm.clear();
+                }
+            }
+            continue;
+        }
+        match line.name.as_str() {
+            "UID" => event.uid = line.value.trim().to_string(),
+            "SUMMARY" => event.title = unescape(&line.value),
+            "LOCATION" => event.place = unescape(&line.value),
+            "DESCRIPTION" => event.notes = unescape(&line.value),
+            "DTSTART" => start = Some(line_stamp(&line)?),
+            "DTEND" => end = Some(line_stamp(&line)?.0),
+            "DURATION" => duration = read_duration(&line.value),
+            "RRULE" => rule = line.value.trim().to_string(),
+            "EXDATE" => {
+                let zone_name = param(&line.params, "TZID");
+                for value in line.value.split(',') {
+                    if let Some((time, _)) = read_stamp(value, zone_name.as_deref()) {
+                        event.skip.push(time);
+                    }
+                }
+            }
+            "RECURRENCE-ID" => event.instead_of = Some(line_stamp(&line)?.0),
+            "COLOR" => {
+                let name = line.value.trim().to_lowercase();
+                match COLOR_NAMES.iter().position(|c| *c == name) {
+                    Some(i) => event.color = i,
+                    None => event.extra.push(line.raw),
+                }
+            }
+            "DTSTAMP" | "LAST-MODIFIED" => {}
+            _ => event.extra.push(line.raw),
+        }
+    }
+    let (from, whole_day) = start?;
+    event.start = from;
+    event.all_day = whole_day;
+    let shortest = if whole_day { from + DAY } else { from };
+    event.end = end.or(duration.map(|d| from + d)).unwrap_or(shortest).max(shortest);
+    if whole_day {
+        // An exception with a clock can't match a whole day.
+        for skip in event.skip.iter_mut() {
+            *skip = skip.div_euclid(DAY) * DAY;
+        }
+    }
+    if !rule.is_empty() {
+        event.repeat = read_rule(&rule, from);
+        if event.repeat.is_none() {
+            event.odd_rule = rule;
+        }
+    }
+    Some(event)
+}
+
+/// The first simple alarm becomes the reminder, and others are kept as they are.
+fn keep_alarm(event: &mut Event, lines: &[Line]) {
+    if event.remind.is_none() && lines.first().map(|l| l.value.eq_ignore_ascii_case("VALARM")) == Some(true) {
+        let display = lines.iter().any(|l| l.name == "ACTION" && l.value.eq_ignore_ascii_case("DISPLAY"));
+        let trigger = lines.iter().find(|l| l.name == "TRIGGER" && l.params.is_empty());
+        if let (true, Some(trigger)) = (display, trigger) {
+            if let Some(minutes) = read_duration(&trigger.value) {
+                if minutes <= 0 {
+                    event.remind = Some(-minutes);
+                    return;
+                }
+            }
+        }
+    }
+    for line in lines {
+        event.extra.push(line.raw.clone());
+    }
+}
+
+fn stamp(time: i64, whole_day: bool) -> String {
+    let d = dates::date(time.div_euclid(DAY));
+    let m = time.rem_euclid(DAY);
+    if whole_day {
+        format!("{:04}{:02}{:02}", d.year, d.month, d.day)
+    } else {
+        format!("{:04}{:02}{:02}T{:02}{:02}00", d.year, d.month, d.day, m / 60, m % 60)
+    }
+}
+
+fn put(out: &mut String, line: &str) {
+    // At most 75 bytes on a line, and no letter cut in two.
+    let mut width = 0;
+    for c in line.chars() {
+        if width + c.len_utf8() > 74 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += c.len_utf8();
+    }
+    out.push_str("\r\n");
+}
+
+fn put_time(out: &mut String, name: &str, time: i64, whole_day: bool) {
+    let kind = if whole_day { ";VALUE=DATE" } else { "" };
+    put(out, &format!("{}{}:{}", name, kind, stamp(time, whole_day)));
+}
+
+fn rule_text(rule: &Repeat, whole_day: bool) -> String {
+    let every = match rule.every {
+        Every::Day => "DAILY",
+        Every::Week => "WEEKLY",
+        Every::Month => "MONTHLY",
+        Every::Year => "YEARLY",
+    };
+    let mut text = format!("FREQ={}", every);
+    if rule.interval > 1 {
+        text.push_str(&format!(";INTERVAL={}", rule.interval));
+    }
+    if rule.weekdays != 0 {
+        let mut days: Vec<&str> = Vec::new();
+        for i in 0..7 {
+            if rule.weekdays & (1u8 << i) != 0 {
+                days.push(WEEKDAYS[i]);
+            }
+        }
+        text.push_str(&format!(";BYDAY={}", days.join(",")));
+    }
+    if let Some((nth, weekday)) = rule.nth {
+        text.push_str(&format!(";BYDAY={}{}", nth, WEEKDAYS[weekday.rem_euclid(7) as usize]));
+    }
+    if let Some(count) = rule.count {
+        text.push_str(&format!(";COUNT={}", count));
+    }
+    if let Some(until) = rule.until {
+        text.push_str(&format!(";UNTIL={}", stamp(until, whole_day)));
+    }
+    text
+}
+
+/// A file with these events, which share a uid. `now` is in UTC.
+pub fn write(events: &[&Event], now: i64) -> String {
+    let mut out = String::new();
+    put(&mut out, "BEGIN:VCALENDAR");
+    put(&mut out, "VERSION:2.0");
+    put(&mut out, "PRODID:-//lfs.ainative//ai-calendar//SV");
+    for event in events {
+        put(&mut out, "BEGIN:VEVENT");
+        put(&mut out, &format!("UID:{}", event.uid));
+        put(&mut out, &format!("DTSTAMP:{}Z", stamp(now, false)));
+        put_time(&mut out, "DTSTART", event.start, event.all_day);
+        put_time(&mut out, "DTEND", event.end, event.all_day);
+        put(&mut out, &format!("SUMMARY:{}", escape(&event.title)));
+        if !event.place.is_empty() {
+            put(&mut out, &format!("LOCATION:{}", escape(&event.place)));
+        }
+        if !event.notes.is_empty() {
+            put(&mut out, &format!("DESCRIPTION:{}", escape(&event.notes)));
+        }
+        if let Some(time) = event.instead_of {
+            put_time(&mut out, "RECURRENCE-ID", time, event.all_day);
+        }
+        if let Some(rule) = &event.repeat {
+            put(&mut out, &format!("RRULE:{}", rule_text(rule, event.all_day)));
+        } else if !event.odd_rule.is_empty() {
+            put(&mut out, &format!("RRULE:{}", event.odd_rule));
+        }
+        for skip in event.skip.iter() {
+            // A changed occurrence takes the place of the old one without an exception.
+            let changed = event.instead_of.is_none() && events.iter().any(|e| e.instead_of == Some(*skip) && e.uid == event.uid);
+            if !changed {
+                put_time(&mut out, "EXDATE", *skip, event.all_day);
+            }
+        }
+        if event.color > 0 && event.color < COLORS {
+            put(&mut out, &format!("COLOR:{}", COLOR_NAMES[event.color]));
+        }
+        for line in event.extra.iter() {
+            put(&mut out, line);
+        }
+        if let Some(minutes) = event.remind {
+            put(&mut out, "BEGIN:VALARM");
+            put(&mut out, "ACTION:DISPLAY");
+            put(&mut out, &format!("DESCRIPTION:{}", escape(&event.title)));
+            put(&mut out, &format!("TRIGGER:-PT{}M", minutes));
+            put(&mut out, "END:VALARM");
+        }
+        put(&mut out, "END:VEVENT");
+    }
+    put(&mut out, "END:VCALENDAR");
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::read_time;
+
+    fn at(text: &str) -> i64 {
+        read_time(text).unwrap().0
+    }
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        let mut e = Event::new(at("2026-12-24T15:00"), at("2026-12-24T16:00"));
+        e.uid = "a@b".to_string();
+        e.title = "Kalle Anka; och hans vänner, önskar \\ God Jul – en lång rad som måste vikas för att få plats 🎄".to_string();
+        e.notes = "Rad ett\nRad två".to_string();
+        e.place = "Hemma".to_string();
+        e.remind = Some(30);
+        e.color = 3;
+        let mut rule = Repeat::simple(Every::Month, 2);
+        rule.nth = Some((-1, 3));
+        rule.until = Some(at("2028-01-01T00:00"));
+        e.repeat = Some(rule);
+        e.skip.push(at("2027-02-25T15:00"));
+        e.extra.push("X-EGEN;A=\"b:c\":värde".to_string());
+        e.file = "f.ics".to_string();
+        let text = write(&[&e], 0);
+        for line in text.split("\r\n") {
+            assert!(line.len() <= 75);
+        }
+        let (events, failed) = read(&text, "f.ics");
+        assert!(failed == 0);
+        assert!(events.len() == 1);
+        assert!(events[0] == e);
+    }
+
+    #[test]
+    fn whole_days_and_durations() {
+        let text = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:1\nDTSTART;VALUE=DATE:20261224\nSUMMARY:Jul\nEND:VEVENT\n\
+            BEGIN:VEVENT\nUID:2\nDTSTART:20261224T090000\nDURATION:PT1H30M\nBEGIN:VALARM\nACTION:AUDIO\nTRIGGER:-PT5M\nEND:VALARM\nEND:VEVENT\n\
+            BEGIN:VEVENT\nUID:3\nSUMMARY:Utan start\nEND:VEVENT\nEND:VCALENDAR\n";
+        let (events, failed) = read(text, "");
+        assert!(failed == 1);
+        assert!(events[0].all_day && events[0].length() == DAY);
+        assert!(events[1].length() == 90);
+        assert!(events[1].remind.is_none());
+        assert!(events[1].extra.len() == 4);
+    }
+
+    #[test]
+    fn rules_that_are_too_odd_are_kept() {
+        let text = "BEGIN:VEVENT\nUID:1\nDTSTART:20261224T090000\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU;BYSETPOS=-1\nEND:VEVENT";
+        let (events, _) = read(text, "");
+        assert!(events[0].repeat.is_none());
+        assert!(events[0].starts(at("2026-01-01"), at("2028-01-01")).len() == 1);
+        assert!(write(&[&events[0]], 0).contains("BYSETPOS=-1"));
+    }
+
+    #[test]
+    fn broken_files_do_no_harm() {
+        for text in ["", "BEGIN:VEVENT", "END:VEVENT", "BEGIN:VEVENT\nDTSTART:2026\nEND:VEVENT", "BEGIN:VEVENT\nDTSTART:ååååååååå\nEND:VEVENT",
+            "BEGIN:VEVENT\nDTSTART:20261224T090000\nRRULE:FREQ=MONTHLY;BYDAY=Å\nDTEND:19000101T000000\nEND:VEVENT"] {
+            let (events, _) = read(text, "");
+            for e in events {
+                assert!(e.length() >= 0);
+            }
+        }
+    }
+}

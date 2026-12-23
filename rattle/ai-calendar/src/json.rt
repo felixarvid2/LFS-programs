@@ -1,0 +1,282 @@
+//! JSON, as much as the agent's protocol needs.
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Json {
+    Null,
+    Bool(bool),
+    /// As it was written, so that an id goes back unchanged.
+    Number(String),
+    Text(String),
+    List(Vec<Json>),
+    Map(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn text(text: &str) -> Json {
+        Json::Text(text.to_string())
+    }
+
+    pub fn number(number: i64) -> Json {
+        Json::Number(format!("{}", number))
+    }
+
+    pub fn map(entries: Vec<(&str, Json)>) -> Json {
+        Json::Map(entries.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Json> {
+        match self {
+            Json::Map(entries) => entries.iter().find(|e| e.0 == key).map(|e| &e.1),
+            _ => None,
+        }
+    }
+
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Json::Text(text) => Some(text.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_number(&self) -> Option<i64> {
+        match self {
+            Json::Number(text) => text.parse::<i64>().ok(),
+            _ => None,
+        }
+    }
+
+    pub fn text_at(&self, key: &str) -> Option<&str> {
+        self.get(key).and_then(|v| v.as_text())
+    }
+
+    pub fn items(&self) -> &[Json] {
+        match self {
+            Json::List(items) => items.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn write(&self) -> String {
+        let mut out = String::new();
+        self.write_to(&mut out);
+        out
+    }
+
+    fn write_to(&self, out: &mut String) {
+        match self {
+            Json::Null => out.push_str("null"),
+            Json::Bool(true) => out.push_str("true"),
+            Json::Bool(false) => out.push_str("false"),
+            Json::Number(text) => out.push_str(text),
+            Json::Text(text) => write_text(text, out),
+            Json::List(items) => {
+                out.push('[');
+                let mut first = true;
+                for item in items.iter() {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    item.write_to(out);
+                }
+                out.push(']');
+            }
+            Json::Map(entries) => {
+                out.push('{');
+                let mut first = true;
+                for entry in entries.iter() {
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    write_text(&entry.0, out);
+                    out.push(':');
+                    entry.1.write_to(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn write_text(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 32 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+pub fn parse(text: &str) -> Option<Json> {
+    let mut reader = Reader { bytes: text.as_bytes(), at: 0 };
+    let value = reader.value(0)?;
+    reader.space();
+    if reader.at == reader.bytes.len() { Some(value) } else { None }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Reader<'a> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.peek() {
+            self.at += 1;
+        }
+    }
+
+    fn expect(&mut self, word: &str) -> Option<()> {
+        let end = self.at + word.len();
+        if self.bytes.get(self.at..end)? == word.as_bytes() {
+            self.at = end;
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Option<Json> {
+        if depth > 60 {
+            return None;
+        }
+        self.space();
+        match self.peek()? {
+            b'n' => self.expect("null").map(|_| Json::Null),
+            b't' => self.expect("true").map(|_| Json::Bool(true)),
+            b'f' => self.expect("false").map(|_| Json::Bool(false)),
+            b'"' => self.string().map(Json::Text),
+            b'[' => {
+                self.at += 1;
+                let mut items = Vec::new();
+                self.space();
+                if self.peek()? == b']' {
+                    self.at += 1;
+                    return Some(Json::List(items));
+                }
+                loop {
+                    items.push(self.value(depth + 1)?);
+                    self.space();
+                    self.at += 1;
+                    match self.bytes.get(self.at - 1).copied()? {
+                        b',' => {}
+                        b']' => return Some(Json::List(items)),
+                        _ => return None,
+                    }
+                }
+            }
+            b'{' => {
+                self.at += 1;
+                let mut entries = Vec::new();
+                self.space();
+                if self.peek()? == b'}' {
+                    self.at += 1;
+                    return Some(Json::Map(entries));
+                }
+                loop {
+                    self.space();
+                    let key = self.string()?;
+                    self.space();
+                    self.expect(":")?;
+                    entries.push((key, self.value(depth + 1)?));
+                    self.space();
+                    self.at += 1;
+                    match self.bytes.get(self.at - 1).copied()? {
+                        b',' => {}
+                        b'}' => return Some(Json::Map(entries)),
+                        _ => return None,
+                    }
+                }
+            }
+            b'-' | b'0'..=b'9' => {
+                let from = self.at;
+                while let Some(b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') = self.peek() {
+                    self.at += 1;
+                }
+                let text = std::str::from_utf8(&self.bytes[from..self.at]).ok()?;
+                Some(Json::Number(text.to_string()))
+            }
+            _ => None,
+        }
+    }
+
+    fn hex(&mut self) -> Option<u32> {
+        let part = std::str::from_utf8(self.bytes.get(self.at..self.at + 4)?).ok()?;
+        self.at += 4;
+        u32::from_str_radix(part, 16).ok()
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.expect("\"")?;
+        let mut out: Vec<u8> = Vec::new();
+        loop {
+            let byte = self.peek()?;
+            self.at += 1;
+            if byte == b'"' {
+                return String::from_utf8(out).ok();
+            }
+            if byte != b'\\' {
+                out.push(byte);
+                continue;
+            }
+            let escape = self.peek()?;
+            self.at += 1;
+            let c = match escape {
+                b'n' => '\n',
+                b't' => '\t',
+                b'r' => '\r',
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'u' => {
+                    let mut code = self.hex()?;
+                    if code >= 0xD800 && code < 0xDC00 && self.expect("\\u").is_some() {
+                        let low = self.hex()?;
+                        if low < 0xDC00 || low > 0xDFFF {
+                            return None;
+                        }
+                        code = 0x10000 + (code - 0xD800) * 0x400 + (low - 0xDC00);
+                    }
+                    char::from_u32(code).unwrap_or('\u{FFFD}')
+                }
+                b'"' | b'\\' | b'/' => escape as char,
+                _ => return None,
+            };
+            let mut buffer = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buffer).as_bytes());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_and_writes() {
+        let text = "{\"a\":[1,-2.5e3,\"å\\\"\\n\"],\"b\":{\"c\":null,\"d\":true},\"e\":[]}";
+        assert!(parse(text).unwrap().write() == text);
+        assert!(parse("\"\\ud83c\\udf84\"") == Some(Json::text("🎄")));
+        assert!(parse("\"\\ud83c\"") == Some(Json::text("\u{FFFD}")));
+    }
+
+    #[test]
+    fn refuses_what_is_broken() {
+        for text in ["", "{", "[1", "[1,]", "{\"a\"}", "\"", "\"\\", "\"\\u12", "nul", "1 2", "{\"a\":1,}"] {
+            assert!(parse(text).is_none());
+        }
+        let deep: String = "[".repeat(5000);
+        assert!(parse(&deep).is_none());
+    }
+}

@@ -1,0 +1,214 @@
+//! Files in shared memory, messages with files in them, and other programs.
+
+use crate::ffi::{self, IoVec, MsgHdr, PollFd};
+use std::ffi::{c_char, c_void};
+use std::ptr;
+
+const MSG_DONTWAIT: i32 = 0x40;
+const MSG_NOSIGNAL: i32 = 0x4000;
+const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000;
+const CLOEXEC: i32 = 0o2_000_000;
+const POLLIN: i16 = 1;
+
+/// A text for C, with a zero last. A zero inside would end it early, so it is left out.
+pub fn c_text(text: &str) -> Vec<u8> {
+    let mut bytes: Vec<u8> = text.bytes().filter(|b| *b != 0).collect();
+    bytes.push(0);
+    bytes
+}
+
+/// A file from another process, closed when it is dropped.
+pub struct Fd(pub i32);
+
+impl Drop for Fd {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::close(self.0);
+        }
+    }
+}
+
+impl Fd {
+    pub fn read(&self, buffer: &mut [u8]) -> isize {
+        unsafe { ffi::read(self.0, buffer.as_mut_ptr(), buffer.len()) }
+    }
+
+    /// All of a file whose size is known, from its start.
+    pub fn read_exactly(&self, size: usize) -> Option<Vec<u8>> {
+        let mut bytes = vec![0u8; size];
+        let mut done = 0;
+        while done < size {
+            let rest = &mut bytes[done..];
+            let n = unsafe { ffi::pread(self.0, rest.as_mut_ptr(), rest.len(), done as i64) };
+            if n <= 0 {
+                return None;
+            }
+            done += n as usize;
+        }
+        Some(bytes)
+    }
+}
+
+/// Waits until one of these can be read, at most `timeout` milliseconds, or forever at -1.
+pub fn wait(fds: &[i32], timeout: i32) -> Vec<bool> {
+    let mut all: Vec<PollFd> = Vec::new();
+    for fd in fds {
+        all.push(PollFd { fd: *fd, events: POLLIN, revents: 0 });
+    }
+    let n = unsafe { ffi::poll(all.as_mut_ptr(), all.len(), timeout) };
+    let mut ready = Vec::new();
+    for one in all.iter() {
+        // A closed or broken one counts as ready, so that reading it finds out.
+        ready.push(n > 0 && one.revents != 0);
+    }
+    ready
+}
+
+pub fn pipe() -> Option<(Fd, Fd)> {
+    let mut fds = [0i32; 2];
+    let result = unsafe { ffi::pipe2(fds.as_mut_ptr(), CLOEXEC) };
+    if result == 0 { Some((Fd(fds[0]), Fd(fds[1]))) } else { None }
+}
+
+/// Sends all bytes, and the files with the first of them.
+pub fn send(socket: i32, bytes: &[u8], fds: &[i32]) -> bool {
+    let mut done = 0;
+    while done < bytes.len() {
+        let rest = &bytes[done..];
+        let mut iov = IoVec { base: rest.as_ptr() as *mut u8, len: rest.len() };
+        // A header of 16 bytes, and then the numbers. u64 gives it the alignment that C wants.
+        let mut control = [0u64; 18];
+        let with = if done == 0 { fds.len().min(28) } else { 0 };
+        let head = control.as_mut_ptr() as *mut u8;
+        if with > 0 {
+            unsafe {
+                ptr::write(head as *mut usize, 16 + with * 4);
+                ptr::write(head.add(8) as *mut i32, 1); // SOL_SOCKET
+                ptr::write(head.add(12) as *mut i32, 1); // SCM_RIGHTS
+                for i in 0..with {
+                    ptr::write(head.add(16 + i * 4) as *mut i32, fds[i]);
+                }
+            }
+        }
+        let msg = MsgHdr {
+            name: ptr::null_mut::<c_void>(),
+            name_len: 0,
+            iov: &raw mut iov,
+            iov_len: 1,
+            control: if with > 0 { head } else { ptr::null_mut::<u8>() },
+            control_len: if with > 0 { (16 + with * 4).div_ceil(8) * 8 } else { 0 },
+            flags: 0,
+        };
+        let n = unsafe { ffi::sendmsg(socket, &raw const msg, MSG_NOSIGNAL) };
+        if n <= 0 {
+            return false;
+        }
+        done += n as usize;
+    }
+    true
+}
+
+/// How many bytes came, 0 at the end and None if there are none now.
+pub fn receive(socket: i32, buffer: &mut [u8], fds: &mut Vec<Fd>) -> Option<usize> {
+    let mut iov = IoVec { base: buffer.as_mut_ptr(), len: buffer.len() };
+    let mut control = [0u64; 18];
+    let head = control.as_mut_ptr() as *mut u8;
+    let mut msg = MsgHdr {
+        name: ptr::null_mut::<c_void>(),
+        name_len: 0,
+        iov: &raw mut iov,
+        iov_len: 1,
+        control: head,
+        control_len: 144,
+        flags: 0,
+    };
+    let n = unsafe { ffi::recvmsg(socket, &raw mut msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) };
+    if n < 0 {
+        return None;
+    }
+    let mut at = 0;
+    while at + 16 <= msg.control_len.min(144) {
+        let (len, level, kind) = unsafe {
+            (
+                ptr::read(head.add(at) as *const usize),
+                ptr::read(head.add(at + 8) as *const i32),
+                ptr::read(head.add(at + 12) as *const i32),
+            )
+        };
+        if len < 16 || at + len > 144 {
+            break;
+        }
+        if level == 1 && kind == 1 {
+            for i in 0..(len - 16) / 4 {
+                fds.push(Fd(unsafe { ptr::read(head.add(at + 16 + i * 4) as *const i32) }));
+            }
+        }
+        at += len.div_ceil(8) * 8;
+    }
+    Some(n as usize)
+}
+
+/// Memory that the compositor can see too.
+pub struct Shared {
+    pub fd: Fd,
+    pub at: *mut u8,
+    pub len: usize,
+}
+
+impl Shared {
+    pub fn new(len: usize) -> Option<Shared> {
+        let name = c_text("ai-calendar");
+        let fd = unsafe { ffi::memfd_create(name.as_ptr() as *const c_char, 1) };
+        if fd < 0 {
+            return None;
+        }
+        let fd = Fd(fd);
+        let at = unsafe {
+            if ffi::ftruncate(fd.0, len as i64) != 0 {
+                return None;
+            }
+            ffi::mmap(ptr::null_mut::<c_void>(), len, 3, 1, fd.0, 0)
+        };
+        if at as usize == usize::MAX { None } else { Some(Shared { fd, at: at as *mut u8, len }) }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::munmap(self.at as *mut c_void, self.len);
+        }
+    }
+}
+
+/// Runs a program and waits for it. True if it could, and said that all went well.
+pub fn run(args: &[&str]) -> bool {
+    let texts: Vec<Vec<u8>> = args.iter().map(|a| c_text(a)).collect();
+    let mut argv: Vec<*const c_char> = texts.iter().map(|t| t.as_ptr() as *const c_char).collect();
+    argv.push(ptr::null::<c_char>());
+    let environment: Vec<Vec<u8>> = std::env::vars().map(|(k, v)| c_text(&format!("{}={}", k, v))).collect();
+    let mut envp: Vec<*const c_char> = environment.iter().map(|t| t.as_ptr() as *const c_char).collect();
+    envp.push(ptr::null::<c_char>());
+    let mut pid = 0i32;
+    let mut status = 0i32;
+    unsafe {
+        let failed = ffi::posix_spawnp(
+            &raw mut pid,
+            argv[0],
+            ptr::null::<c_void>(),
+            ptr::null::<c_void>(),
+            argv.as_ptr(),
+            envp.as_ptr(),
+        );
+        failed == 0 && ffi::waitpid(pid, &raw mut status, 0) == pid && status == 0
+    }
+}
+
+pub fn random(len: usize) -> Vec<u8> {
+    use std::io::Read;
+    let mut bytes = vec![0u8; len];
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        let _ = file.read_exact(&mut bytes);
+    }
+    bytes
+}

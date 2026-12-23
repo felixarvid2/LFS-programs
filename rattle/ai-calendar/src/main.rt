@@ -1,0 +1,77 @@
+//! A calendar for COSMIC, written in Rattle, with the system's AI agent in it.
+
+#![dialect(Rust)]
+
+mod agent;
+mod app;
+mod chat;
+mod event;
+mod ffi;
+mod form;
+mod ics;
+mod json;
+mod keys;
+mod look;
+mod os;
+mod paint;
+mod remind;
+mod store;
+mod suggest;
+mod terminal;
+mod view;
+mod window;
+mod wire;
+mod words;
+mod zone;
+
+use store::Store;
+use words::Words;
+
+pub const VERSION: &str = "0.1.0";
+
+fn main() -> std::process::ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words = Words::new();
+    let result = run(&args, words);
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(text) => {
+            eprintln!("ai-calendar: {}", text);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String], words: Words) -> Result<(), String> {
+    let command = args.first().map(|a| a.as_str()).unwrap_or("");
+    match command {
+        "--help" | "-h" => {
+            println!("{}", terminal::help(words));
+            return Ok(());
+        }
+        "--version" => {
+            println!("ai-calendar {}", VERSION);
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut store = Store::open()?;
+    match command {
+        "" => app::run(store, words, None),
+        "list" => terminal::list(&store, args, words),
+        "add" => terminal::add(&mut store, args, words),
+        "ask" => terminal::ask(&mut store, args, words),
+        "remind" => remind::run(&store, words),
+        "import" => {
+            let path = args.get(1).ok_or(terminal::help(words))?;
+            println!("{}", terminal::import(&mut store, path, words)?);
+            Ok(())
+        }
+        // A file that was opened from the file manager.
+        path if path.ends_with(".ics") => {
+            let text = terminal::import(&mut store, path, words)?;
+            app::run(store, words, Some(text))
+        }
+        _ => Err(terminal::help(words)),
+    }
+}
