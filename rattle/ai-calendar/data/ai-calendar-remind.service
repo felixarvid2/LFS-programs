@@ -1,0 +1,8 @@
+[Unit]
+Description=Show the calendar's reminders that are due
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ai-calendar remind
+# It runs each minute, so its starts and stops stay out of the journal.
+LogLevelMax=notice

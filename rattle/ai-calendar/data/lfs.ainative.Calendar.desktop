@@ -1,0 +1,16 @@
+[Desktop Entry]
+Name=Calendar
+Name[sv]=Kalender
+GenericName=Calendar
+GenericName[sv]=Kalender
+Comment=Your calendar, with the AI agent at hand
+Comment[sv]=Din kalender, med AI-agenten till hands
+Type=Application
+Exec=ai-calendar %f
+Terminal=false
+Categories=COSMIC;Office;Calendar;
+MimeType=text/calendar;
+Keywords=Calendar;Event;Meeting;Reminder;Week;Agent;
+Keywords[sv]=Kalender;Händelse;Möte;Påminnelse;Vecka;Almanacka;Agent;
+Icon=lfs.ainative.Calendar
+StartupNotify=true

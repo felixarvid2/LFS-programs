@@ -1,0 +1,177 @@
+//! Wayland's messages: numbers, texts and files over a socket.
+
+use crate::os::{self, Fd};
+use std::os::fd::AsRawFd;
+use std::os::unix::net::UnixStream;
+
+pub struct Message {
+    pub object: u32,
+    pub code: u16,
+    bytes: Vec<u8>,
+    at: usize,
+}
+
+impl Message {
+    pub fn uint(&mut self) -> u32 {
+        let from = self.at;
+        self.at += 4;
+        match self.bytes.get(from..from + 4) {
+            Some(b) => u32::from_ne_bytes([b[0], b[1], b[2], b[3]]),
+            None => 0,
+        }
+    }
+
+    pub fn int(&mut self) -> i32 {
+        self.uint() as i32
+    }
+
+    /// A number in 256ths.
+    pub fn fixed(&mut self) -> f64 {
+        self.int() as f64 / 256.0
+    }
+
+    pub fn array(&mut self) -> Vec<u8> {
+        let len = self.uint() as usize;
+        let from = self.at;
+        if len > self.bytes.len() {
+            return Vec::new();
+        }
+        self.at += len.div_ceil(4) * 4;
+        self.bytes.get(from..from + len).map(|b| b.to_vec()).unwrap_or_default()
+    }
+
+    pub fn text(&mut self) -> String {
+        let mut bytes = self.array();
+        bytes.pop();
+        String::from_utf8_lossy(&bytes).to_string()
+    }
+}
+
+pub struct Wire {
+    socket: UnixStream,
+    out: Vec<u8>,
+    out_fds: Vec<i32>,
+    received: Vec<u8>,
+    fds: Vec<Fd>,
+    last_id: u32,
+    free: Vec<u32>,
+    pub is_open: bool,
+}
+
+/// The parts of a request, in order.
+pub enum Part<'a> {
+    Uint(u32),
+    Int(i32),
+    Text(&'a str),
+    File(i32),
+}
+
+impl Wire {
+    pub fn connect() -> Option<Wire> {
+        let name = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".to_string());
+        let path = if name.starts_with('/') { name } else { format!("{}/{}", std::env::var("XDG_RUNTIME_DIR").ok()?, name) };
+        let socket = UnixStream::connect(path.as_str()).ok()?;
+        Some(Wire {
+            socket,
+            out: Vec::new(),
+            out_fds: Vec::new(),
+            received: Vec::new(),
+            fds: Vec::new(),
+            // The display is object 1.
+            last_id: 1,
+            free: Vec::new(),
+            is_open: true,
+        })
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.socket.as_raw_fd()
+    }
+
+    pub fn new_id(&mut self) -> u32 {
+        match self.free.pop() {
+            Some(id) => id,
+            None => {
+                self.last_id += 1;
+                self.last_id
+            }
+        }
+    }
+
+    pub fn send(&mut self, object: u32, code: u16, parts: &[Part<'_>]) {
+        let from = self.out.len();
+        self.out.extend_from_slice(&object.to_ne_bytes());
+        self.out.extend_from_slice(&[0, 0, 0, 0]);
+        for part in parts {
+            match part {
+                Part::Uint(n) => self.out.extend_from_slice(&n.to_ne_bytes()),
+                Part::Int(n) => self.out.extend_from_slice(&n.to_ne_bytes()),
+                Part::Text(text) => {
+                    self.out.extend_from_slice(&(text.len() as u32 + 1).to_ne_bytes());
+                    self.out.extend_from_slice(text.as_bytes());
+                    self.out.push(0);
+                    while (self.out.len() - from) % 4 != 0 {
+                        self.out.push(0);
+                    }
+                }
+                Part::File(fd) => self.out_fds.push(*fd),
+            }
+        }
+        let size = (self.out.len() - from) as u32;
+        let head = (size << 16 | code as u32).to_ne_bytes();
+        for i in 0..4 {
+            self.out[from + 4 + i] = head[i];
+        }
+    }
+
+    /// Sends what has been gathered. The files must stay open until then.
+    pub fn flush(&mut self) {
+        if self.out.is_empty() {
+            return;
+        }
+        if !os::send(self.fd(), &self.out, &self.out_fds) {
+            self.is_open = false;
+        }
+        self.out.clear();
+        self.out_fds.clear();
+    }
+
+    /// Takes in what has come, without waiting.
+    pub fn receive(&mut self) {
+        let mut buffer = vec![0u8; 16384];
+        loop {
+            match os::receive(self.fd(), &mut buffer, &mut self.fds) {
+                Some(0) => {
+                    self.is_open = false;
+                    return;
+                }
+                Some(n) => self.received.extend_from_slice(&buffer[..n]),
+                None => return,
+            }
+        }
+    }
+
+    pub fn next(&mut self) -> Option<Message> {
+        let head = self.received.get(0..8)?;
+        let object = u32::from_ne_bytes([head[0], head[1], head[2], head[3]]);
+        let word = u32::from_ne_bytes([head[4], head[5], head[6], head[7]]);
+        let size = (word >> 16) as usize;
+        if size < 8 {
+            self.is_open = false;
+            return None;
+        }
+        let bytes = self.received.get(8..size)?.to_vec();
+        self.received.drain(..size);
+        let mut message = Message { object, code: (word & 0xffff) as u16, bytes, at: 0 };
+        if object == 1 && message.code == 1 {
+            // An id that the other side is done with.
+            let id = message.uint();
+            self.free.push(id);
+        }
+        Some(message)
+    }
+
+    pub fn take_fd(&mut self) -> Option<Fd> {
+        if self.fds.is_empty() { None } else { Some(self.fds.remove(0)) }
+    }
+}

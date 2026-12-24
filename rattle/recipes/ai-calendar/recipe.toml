@@ -1,0 +1,37 @@
+# The calendar, with the AI agent (goose) built in. Written in Rattle.
+# https://github.com/felixarvid2/LFS-programs, in rattle/
+# To upgrade: new version and commit here, then `lpkg install ai-calendar`.
+
+[package]
+name = "ai-calendar"
+version = "0.1.0"
+description = "Calendar with the AI agent built in"
+
+[[source]]
+git = "https://github.com/felixarvid2/LFS-programs"
+commit = "28a3060cfb94686194a155a1bfa6265c4176bdb5"
+
+[depends]
+# pango brings cairo and glib. rattle is only needed for the build.
+build = ["rattle", "pango", "libxkbcommon"]
+# notify-send shows the reminders.
+run = ["pango", "libxkbcommon", "libnotify", "cosmic-session"]
+
+[build]
+script = '''
+cd rattle
+grep -q "VERSION: &str = \"$VERSION\"" ai-calendar/src/main.rt
+./build.sh /usr/lib/rattle
+./install.sh "$PKG"
+'''
+
+[hooks]
+post_install = '''
+command -v update-desktop-database >/dev/null && update-desktop-database -q "$LPKG_ROOT/usr/share/applications" || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -qtf "$LPKG_ROOT/usr/share/icons/hicolor" || true
+# Looks for reminders each minute, from the next login.
+systemctl --root="$LPKG_ROOT" --global enable ai-calendar-remind.timer
+'''
+pre_remove = '''
+systemctl --root="$LPKG_ROOT" --global disable ai-calendar-remind.timer || true
+'''

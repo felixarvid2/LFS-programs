@@ -1,0 +1,543 @@
+//! One window in Wayland, drawn by the processor into shared memory.
+
+use crate::keys::{Key, Keyboard};
+use crate::os::{self, Shared};
+use crate::paint::Paint;
+use crate::wire::{Message, Part, Wire};
+use std::time::{Duration, Instant};
+
+pub enum Input {
+    Close,
+    /// Something outside made the window need drawing again.
+    Changed,
+    Pointer(f64, f64),
+    PointerLeft,
+    Press(u32),
+    Scroll(f64),
+    Key(Key),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cursor {
+    Arrow = 1,
+    Hand = 4,
+    Text = 9,
+    East = 18,
+    North = 19,
+    NorthEast = 20,
+    NorthWest = 21,
+    South = 22,
+    SouthEast = 23,
+    SouthWest = 24,
+    West = 25,
+}
+
+struct Buffer {
+    id: u32,
+    memory: Shared,
+    width: i32,
+    height: i32,
+    busy: bool,
+}
+
+#[derive(Default)]
+struct Ids {
+    compositor: u32,
+    shm: u32,
+    seat: u32,
+    shell: u32,
+    surface: u32,
+    shell_surface: u32,
+    toplevel: u32,
+    pointer: u32,
+    keyboard: u32,
+    gone_keyboard: u32,
+    viewport: u32,
+    scale: u32,
+    cursors: u32,
+    cursor: u32,
+    clipboard: u32,
+    decorations: u32,
+    viewporter: u32,
+    scales: u32,
+    clipboards: u32,
+    registry: u32,
+    ready: u32,
+    frame: u32,
+}
+
+pub struct Window {
+    wire: Wire,
+    ids: Ids,
+    pub width: i32,
+    pub height: i32,
+    next_size: (i32, i32),
+    next_states: Vec<u8>,
+    pub maximized: bool,
+    pub tiled: bool,
+    pub active: bool,
+    configured: bool,
+    scale: f64,
+    buffers: Vec<Buffer>,
+    keyboard: Keyboard,
+    serial: u32,
+    enter_serial: u32,
+    cursor: Cursor,
+    repeat_rate: i32,
+    repeat_delay: i32,
+    held: Option<(u32, Instant)>,
+    /// What is on the clipboard: the offer, and the kind of text that it has.
+    offer: (u32, String),
+    next_offer: (u32, String),
+}
+
+impl Window {
+    pub fn open(title: &str, app: &str, width: i32, height: i32, smallest: (i32, i32)) -> Result<Window, &'static str> {
+        let mut wire = Wire::connect().ok_or("no Wayland compositor")?;
+        let mut ids = Ids::default();
+        ids.registry = wire.new_id();
+        wire.send(1, 1, &[Part::Uint(ids.registry)]);
+        ids.ready = wire.new_id();
+        wire.send(1, 0, &[Part::Uint(ids.ready)]);
+        let mut window = Window {
+            wire,
+            ids,
+            width,
+            height,
+            next_size: (0, 0),
+            next_states: Vec::new(),
+            maximized: false,
+            tiled: false,
+            active: true,
+            configured: false,
+            scale: 1.0,
+            buffers: Vec::new(),
+            keyboard: Keyboard::new(),
+            serial: 0,
+            enter_serial: 0,
+            cursor: Cursor::Arrow,
+            repeat_rate: 25,
+            repeat_delay: 500,
+            held: None,
+            offer: (0, String::new()),
+            next_offer: (0, String::new()),
+        };
+        let mut inputs = Vec::new();
+        // The list of what the compositor has ends with the answer to `sync`.
+        while window.ids.ready != 0 {
+            window.wait_once(&mut inputs)?;
+        }
+        let ids = &window.ids;
+        if ids.compositor == 0 || ids.shm == 0 || ids.shell == 0 {
+            return Err("the compositor lacks xdg-shell");
+        }
+        window.set_up(title, app, smallest);
+        while !window.configured {
+            window.wait_once(&mut inputs)?;
+        }
+        Ok(window)
+    }
+
+    fn wait_once(&mut self, inputs: &mut Vec<Input>) -> Result<(), &'static str> {
+        self.wire.flush();
+        os::wait(&[self.wire.fd()], 5000);
+        self.read(inputs);
+        if self.wire.is_open { Ok(()) } else { Err("the compositor closed the connection") }
+    }
+
+    fn set_up(&mut self, title: &str, app: &str, smallest: (i32, i32)) {
+        let surface = self.wire.new_id();
+        self.ids.surface = surface;
+        self.wire.send(self.ids.compositor, 0, &[Part::Uint(surface)]);
+        let shell_surface = self.wire.new_id();
+        self.ids.shell_surface = shell_surface;
+        self.wire.send(self.ids.shell, 2, &[Part::Uint(shell_surface), Part::Uint(surface)]);
+        let toplevel = self.wire.new_id();
+        self.ids.toplevel = toplevel;
+        self.wire.send(shell_surface, 1, &[Part::Uint(toplevel)]);
+        self.wire.send(toplevel, 2, &[Part::Text(title)]);
+        self.wire.send(toplevel, 3, &[Part::Text(app)]);
+        self.wire.send(toplevel, 8, &[Part::Int(smallest.0), Part::Int(smallest.1)]);
+        if self.ids.decorations != 0 {
+            // The window draws its own header, as COSMIC's programs do.
+            let id = self.wire.new_id();
+            self.wire.send(self.ids.decorations, 1, &[Part::Uint(id), Part::Uint(toplevel)]);
+            self.wire.send(id, 1, &[Part::Uint(1)]);
+        }
+        if self.ids.viewporter != 0 && self.ids.scales != 0 {
+            self.ids.viewport = self.wire.new_id();
+            self.wire.send(self.ids.viewporter, 1, &[Part::Uint(self.ids.viewport), Part::Uint(surface)]);
+            self.ids.scale = self.wire.new_id();
+            self.wire.send(self.ids.scales, 1, &[Part::Uint(self.ids.scale), Part::Uint(surface)]);
+        }
+        if self.ids.clipboards != 0 && self.ids.seat != 0 {
+            self.ids.clipboard = self.wire.new_id();
+            self.wire.send(self.ids.clipboards, 1, &[Part::Uint(self.ids.clipboard), Part::Uint(self.ids.seat)]);
+        }
+        self.wire.send(surface, 6, &[]);
+    }
+
+    pub fn fd(&self) -> i32 {
+        self.wire.fd()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.wire.is_open
+    }
+
+    pub fn flush(&mut self) {
+        self.wire.flush();
+    }
+
+    pub fn read(&mut self, inputs: &mut Vec<Input>) {
+        self.wire.receive();
+        while let Some(message) = self.wire.next() {
+            self.handle(message, inputs);
+        }
+    }
+
+    fn bind(&mut self, name: u32, interface: &str, version: u32) -> u32 {
+        let id = self.wire.new_id();
+        self.wire.send(self.ids.registry, 0, &[Part::Uint(name), Part::Text(interface), Part::Uint(version), Part::Uint(id)]);
+        id
+    }
+
+    fn global(&mut self, name: u32, interface: &str, version: u32) {
+        match interface {
+            "wl_compositor" => self.ids.compositor = self.bind(name, interface, version.min(4)),
+            "wl_shm" => self.ids.shm = self.bind(name, interface, 1),
+            "wl_seat" if self.ids.seat == 0 => self.ids.seat = self.bind(name, interface, version.min(5)),
+            "xdg_wm_base" => self.ids.shell = self.bind(name, interface, version.min(3)),
+            "zxdg_decoration_manager_v1" => self.ids.decorations = self.bind(name, interface, 1),
+            "wp_viewporter" => self.ids.viewporter = self.bind(name, interface, 1),
+            "wp_fractional_scale_manager_v1" => self.ids.scales = self.bind(name, interface, 1),
+            "wp_cursor_shape_manager_v1" => self.ids.cursors = self.bind(name, interface, 1),
+            "wl_data_device_manager" => self.ids.clipboards = self.bind(name, interface, version.min(3)),
+            _ => {}
+        }
+    }
+
+    fn handle(&mut self, mut m: Message, inputs: &mut Vec<Input>) {
+        let object = m.object;
+        if object == 1 {
+            if m.code == 0 {
+                let (id, code, text) = (m.uint(), m.uint(), m.text());
+                eprintln!("ai-calendar: Wayland: object {}, error {}: {}", id, code, text);
+                self.wire.is_open = false;
+            }
+        } else if object == self.ids.registry {
+            if m.code == 0 {
+                let (name, interface, version) = (m.uint(), m.text(), m.uint());
+                self.global(name, &interface, version);
+            }
+        } else if object == self.ids.ready {
+            self.ids.ready = 0;
+        } else if object == self.ids.frame {
+            self.ids.frame = 0;
+        } else if object == self.ids.shell {
+            let serial = m.uint();
+            self.wire.send(self.ids.shell, 3, &[Part::Uint(serial)]);
+        } else if object == self.ids.toplevel {
+            match m.code {
+                0 => {
+                    self.next_size = (m.int(), m.int());
+                    self.next_states = m.array();
+                }
+                1 => inputs.push(Input::Close),
+                _ => {}
+            }
+        } else if object == self.ids.shell_surface {
+            let serial = m.uint();
+            self.wire.send(self.ids.shell_surface, 4, &[Part::Uint(serial)]);
+            self.configured = true;
+            if self.next_size.0 > 0 && self.next_size.1 > 0 {
+                (self.width, self.height) = self.next_size;
+            }
+            self.maximized = false;
+            self.tiled = false;
+            self.active = false;
+            for state in self.next_states.chunks(4) {
+                match state[0] {
+                    1 | 2 => self.maximized = true,
+                    4 => self.active = true,
+                    5..=8 => self.tiled = true,
+                    _ => {}
+                }
+            }
+            inputs.push(Input::Changed);
+        } else if object == self.ids.scale {
+            self.scale = (m.uint() as f64 / 120.0).clamp(0.5, 8.0);
+            inputs.push(Input::Changed);
+        } else if object == self.ids.seat {
+            if m.code == 0 {
+                let has = m.uint();
+                // A device that is unplugged takes its object with it, so the next one needs a new.
+                if has & 1 == 0 && self.ids.pointer != 0 {
+                    if self.ids.cursor != 0 {
+                        self.wire.send(self.ids.cursor, 0, &[]);
+                        self.ids.cursor = 0;
+                    }
+                    self.wire.send(self.ids.pointer, 1, &[]);
+                    self.ids.pointer = 0;
+                    inputs.push(Input::PointerLeft);
+                }
+                if has & 2 == 0 && self.ids.keyboard != 0 {
+                    self.wire.send(self.ids.keyboard, 0, &[]);
+                    self.ids.gone_keyboard = self.ids.keyboard;
+                    self.ids.keyboard = 0;
+                    self.held = None;
+                }
+                if has & 1 != 0 && self.ids.pointer == 0 {
+                    self.ids.pointer = self.wire.new_id();
+                    self.wire.send(self.ids.seat, 0, &[Part::Uint(self.ids.pointer)]);
+                    if self.ids.cursors != 0 {
+                        self.ids.cursor = self.wire.new_id();
+                        self.wire.send(self.ids.cursors, 1, &[Part::Uint(self.ids.cursor), Part::Uint(self.ids.pointer)]);
+                    }
+                }
+                if has & 2 != 0 && self.ids.keyboard == 0 {
+                    self.ids.keyboard = self.wire.new_id();
+                    self.wire.send(self.ids.seat, 1, &[Part::Uint(self.ids.keyboard)]);
+                }
+            }
+        } else if object == self.ids.pointer {
+            self.pointer(m, inputs);
+        } else if object == self.ids.keyboard {
+            self.key(m, inputs);
+        } else if object == self.ids.gone_keyboard && object != 0 {
+            // A keymap that was already on its way still brings a file.
+            if m.code == 0 {
+                self.wire.take_fd();
+            }
+        } else if object == self.ids.clipboard {
+            match m.code {
+                0 => self.next_offer = (m.uint(), String::new()),
+                5 => {
+                    let id = m.uint();
+                    if self.offer.0 != 0 {
+                        self.wire.send(self.offer.0, 2, &[]);
+                    }
+                    let next = std::mem::take(&mut self.next_offer);
+                    self.offer = if id != 0 && id == next.0 { next } else { (0, String::new()) };
+                }
+                _ => {}
+            }
+        } else if object == self.next_offer.0 && object != 0 {
+            if m.code == 0 {
+                let kind = m.text();
+                if kind == "text/plain;charset=utf-8" || (self.next_offer.1.is_empty() && (kind == "UTF8_STRING" || kind == "text/plain")) {
+                    self.next_offer.1 = kind;
+                }
+            }
+        } else {
+            for buffer in self.buffers.iter_mut() {
+                if buffer.id == object {
+                    buffer.busy = false;
+                }
+            }
+        }
+    }
+
+    fn pointer(&mut self, mut m: Message, inputs: &mut Vec<Input>) {
+        match m.code {
+            0 => {
+                self.enter_serial = m.uint();
+                m.uint();
+                inputs.push(Input::Pointer(m.fixed(), m.fixed()));
+                let cursor = self.cursor;
+                self.show_cursor(cursor);
+            }
+            1 => inputs.push(Input::PointerLeft),
+            2 => {
+                m.uint();
+                inputs.push(Input::Pointer(m.fixed(), m.fixed()));
+            }
+            3 => {
+                self.serial = m.uint();
+                m.uint();
+                let (button, state) = (m.uint(), m.uint());
+                if state == 1 {
+                    inputs.push(Input::Press(button));
+                }
+            }
+            4 => {
+                m.uint();
+                let (axis, amount) = (m.uint(), m.fixed());
+                if axis == 0 {
+                    inputs.push(Input::Scroll(amount));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, mut m: Message, inputs: &mut Vec<Input>) {
+        match m.code {
+            0 => {
+                let (format, size) = (m.uint(), m.uint());
+                if let Some(file) = self.wire.take_fd() {
+                    if format == 1 && size < 16 << 20 {
+                        if let Some(text) = file.read_exactly(size as usize) {
+                            self.keyboard.set_keymap(&text);
+                        }
+                    }
+                }
+            }
+            2 => self.held = None,
+            3 => {
+                self.serial = m.uint();
+                m.uint();
+                let (code, state) = (m.uint(), m.uint());
+                if state == 1 {
+                    if self.repeat_rate > 0 && self.keyboard.repeats(code) {
+                        self.held = Some((code, Instant::now() + Duration::from_millis(self.repeat_delay.max(1) as u64)));
+                    }
+                    if let Some(key) = self.keyboard.press(code) {
+                        inputs.push(Input::Key(key));
+                    }
+                } else if self.held.map(|h| h.0) == Some(code) {
+                    self.held = None;
+                }
+            }
+            4 => {
+                m.uint();
+                let (pressed, latched, locked, group) = (m.uint(), m.uint(), m.uint(), m.uint());
+                self.keyboard.set_modifiers(pressed, latched, locked, group);
+            }
+            5 => {
+                self.repeat_rate = m.int();
+                self.repeat_delay = m.int();
+            }
+            _ => {}
+        }
+    }
+
+    /// How long until a key that is held down comes again, in milliseconds.
+    pub fn until_repeat(&self) -> Option<i32> {
+        self.held.map(|h| h.1.saturating_duration_since(Instant::now()).as_millis() as i32 + 1)
+    }
+
+    pub fn repeat_key(&mut self, inputs: &mut Vec<Input>) {
+        if let Some((code, time)) = self.held {
+            let now = Instant::now();
+            if now >= time {
+                self.held = Some((code, now + Duration::from_millis((1000 / self.repeat_rate.max(1)).max(5) as u64)));
+                if let Some(key) = self.keyboard.press(code) {
+                    inputs.push(Input::Key(key));
+                }
+            }
+        }
+    }
+
+    pub fn show_cursor(&mut self, cursor: Cursor) {
+        self.cursor = cursor;
+        if self.ids.cursor != 0 && self.enter_serial != 0 {
+            self.wire.send(self.ids.cursor, 1, &[Part::Uint(self.enter_serial), Part::Uint(cursor as u32)]);
+        }
+    }
+
+    pub fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+
+    pub fn minimize(&mut self) {
+        self.wire.send(self.ids.toplevel, 13, &[]);
+    }
+
+    pub fn toggle_maximized(&mut self) {
+        self.wire.send(self.ids.toplevel, if self.maximized { 10 } else { 9 }, &[]);
+    }
+
+    /// Lets the user drag the window, as long as the button is down.
+    pub fn drag(&mut self) {
+        self.wire.send(self.ids.toplevel, 5, &[Part::Uint(self.ids.seat), Part::Uint(self.serial)]);
+    }
+
+    pub fn drag_edge(&mut self, edge: u32) {
+        self.wire.send(self.ids.toplevel, 6, &[Part::Uint(self.ids.seat), Part::Uint(self.serial), Part::Uint(edge)]);
+    }
+
+    /// Asks for the clipboard's text. The program that owns it has a second.
+    pub fn paste(&mut self) -> Option<String> {
+        if self.offer.0 == 0 || self.offer.1.is_empty() {
+            return None;
+        }
+        let (from, to) = os::pipe()?;
+        let (offer, kind) = self.offer.clone();
+        self.wire.send(offer, 1, &[Part::Text(&kind), Part::File(to.0)]);
+        self.wire.flush();
+        drop(to);
+        let mut bytes = Vec::new();
+        let mut buffer = vec![0u8; 4096];
+        while bytes.len() < 1 << 20 && os::wait(&[from.0], 1000)[0] {
+            let n = from.read(&mut buffer);
+            if n <= 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..n as usize]);
+        }
+        Some(String::from_utf8_lossy(&bytes).to_string())
+    }
+
+    /// False while the compositor hasn't shown the last picture yet.
+    pub fn can_draw(&self) -> bool {
+        self.ids.frame == 0
+    }
+
+    /// Draws the window with `draw`. False if there is no memory for it.
+    pub fn draw<F: FnOnce(&Paint)>(&mut self, font: &str, draw: F) -> bool {
+        let scale = if self.ids.viewport != 0 { self.scale } else { 1.0 };
+        let width = (self.width as f64 * scale).round().max(1.0) as i32;
+        let height = (self.height as f64 * scale).round().max(1.0) as i32;
+        let mut i = 0;
+        while i < self.buffers.len() {
+            let buffer = &self.buffers[i];
+            if !buffer.busy && (buffer.width != width || buffer.height != height) {
+                let old = self.buffers.remove(i);
+                self.wire.send(old.id, 0, &[]);
+            } else {
+                i += 1;
+            }
+        }
+        let index = match self.buffers.iter().position(|b| !b.busy) {
+            Some(index) => index,
+            None => match self.new_buffer(width, height) {
+                Some(buffer) => {
+                    self.buffers.push(buffer);
+                    self.buffers.len() - 1
+                }
+                None => return false,
+            },
+        };
+        let buffer = &mut self.buffers[index];
+        let paint = Paint::new(buffer.memory.at, width, height, scale, font);
+        draw(&paint);
+        drop(paint);
+        buffer.busy = true;
+        let id = buffer.id;
+        let surface = self.ids.surface;
+        self.wire.send(surface, 1, &[Part::Uint(id), Part::Int(0), Part::Int(0)]);
+        self.wire.send(surface, 9, &[Part::Int(0), Part::Int(0), Part::Int(width), Part::Int(height)]);
+        if self.ids.viewport != 0 {
+            self.wire.send(self.ids.viewport, 2, &[Part::Int(self.width), Part::Int(self.height)]);
+        }
+        self.ids.frame = self.wire.new_id();
+        self.wire.send(surface, 3, &[Part::Uint(self.ids.frame)]);
+        self.wire.send(surface, 6, &[]);
+        true
+    }
+
+    fn new_buffer(&mut self, width: i32, height: i32) -> Option<Buffer> {
+        let size = width as usize * 4 * height as usize;
+        let memory = Shared::new(size)?;
+        let pool = self.wire.new_id();
+        self.wire.send(self.ids.shm, 0, &[Part::Uint(pool), Part::File(memory.fd.0), Part::Int(size as i32)]);
+        let id = self.wire.new_id();
+        // Format 0: 32 bits, blue first and alpha last.
+        let parts = [Part::Uint(id), Part::Int(0), Part::Int(width), Part::Int(height), Part::Int(width * 4), Part::Uint(0)];
+        self.wire.send(pool, 0, &parts);
+        self.wire.send(pool, 1, &[]);
+        self.wire.flush();
+        Some(Buffer { id, memory, width, height, busy: false })
+    }
+}

@@ -1,0 +1,181 @@
+//! Days, weeks and holidays. A day is a number: days since 1 January 1970.
+//! The calendar is the Gregorian one, extended backwards.
+
+#![dialect(Rust)]
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Date {
+    pub year: i64,
+    pub month: i64,
+    pub day: i64,
+}
+
+pub fn is_leap(year: i64) -> bool {
+    year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0)
+}
+
+pub fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 => {
+            if is_leap(year) {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// The day's number. The year starts in March here, so that a leap day is last.
+pub fn number(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let of_era = y - era * 400;
+    let from_march = if month > 2 { month - 3 } else { month + 9 };
+    let of_year = (153 * from_march + 2) / 5 + day - 1;
+    era * 146097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719468
+}
+
+pub fn date(number: i64) -> Date {
+    let z = number + 719468;
+    let era = z.div_euclid(146097);
+    let of_era = z - era * 146097;
+    let y = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365;
+    let of_year = of_era - (365 * y + y / 4 - y / 100);
+    let from_march = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * from_march + 2) / 5 + 1;
+    let month = if from_march < 10 { from_march + 3 } else { from_march - 9 };
+    let year = y + era * 400 + if month <= 2 { 1 } else { 0 };
+    Date { year, month, day }
+}
+
+/// 0 is Monday and 6 is Sunday.
+pub fn weekday(number: i64) -> i64 {
+    (number + 3).rem_euclid(7)
+}
+
+/// The ISO 8601 week, as in Sweden: week 1 has the year's first Thursday.
+pub fn week(day: i64) -> i64 {
+    let thursday = day - weekday(day) + 3;
+    let first = number(date(thursday).year, 1, 1);
+    (thursday - first) / 7 + 1
+}
+
+/// The first day of the month that is `months` after (or before) this one.
+pub fn add_months(year: i64, month: i64, months: i64) -> (i64, i64) {
+    let all = year * 12 + month - 1 + months;
+    (all.div_euclid(12), all.rem_euclid(12) + 1)
+}
+
+/// Easter Sunday, by the anonymous Gregorian algorithm.
+pub fn easter(year: i64) -> i64 {
+    let a = year.rem_euclid(19);
+    let b = year.div_euclid(100);
+    let c = year.rem_euclid(100);
+    let d = b / 4;
+    let e = b % 4;
+    let f = (b + 8) / 25;
+    let g = (b - f + 1) / 3;
+    let h = (19 * a + b - d - g + 15) % 30;
+    let i = c / 4;
+    let k = c % 4;
+    let l = (32 + 2 * e + 2 * i - h - k) % 7;
+    let m = (a + 11 * h + 22 * l) / 451;
+    let all = h + l - 7 * m + 114;
+    number(year, all / 31, all % 31 + 1)
+}
+
+/// A Swedish holiday, in Swedish and in English, and whether it is a public one.
+/// The three eves are not public holidays, but most people are off.
+pub fn holiday(day: i64) -> Option<(&'static str, &'static str, bool)> {
+    let d = date(day);
+    let fixed = match (d.month, d.day) {
+        (1, 1) => Some(("Nyårsdagen", "New Year's Day", true)),
+        (1, 6) => Some(("Trettondedag jul", "Epiphany", true)),
+        (5, 1) => Some(("Första maj", "May Day", true)),
+        (6, 6) => Some(("Nationaldagen", "National Day", true)),
+        (12, 24) => Some(("Julafton", "Christmas Eve", false)),
+        (12, 25) => Some(("Juldagen", "Christmas Day", true)),
+        (12, 26) => Some(("Annandag jul", "Boxing Day", true)),
+        (12, 31) => Some(("Nyårsafton", "New Year's Eve", false)),
+        _ => None,
+    };
+    if fixed.is_some() {
+        return fixed;
+    }
+    let friday_or_saturday = weekday(day);
+    if d.month == 6 && d.day >= 19 && d.day <= 25 && friday_or_saturday == 4 {
+        return Some(("Midsommarafton", "Midsummer's Eve", false));
+    }
+    if d.month == 6 && d.day >= 20 && d.day <= 26 && friday_or_saturday == 5 {
+        return Some(("Midsommardagen", "Midsummer's Day", true));
+    }
+    let all_saints = (d.month == 10 && d.day == 31) || (d.month == 11 && d.day <= 6);
+    if all_saints && friday_or_saturday == 5 {
+        return Some(("Alla helgons dag", "All Saints' Day", true));
+    }
+    match day - easter(d.year) {
+        -2 => Some(("Långfredagen", "Good Friday", true)),
+        0 => Some(("Påskdagen", "Easter Sunday", true)),
+        1 => Some(("Annandag påsk", "Easter Monday", true)),
+        39 => Some(("Kristi himmelsfärdsdag", "Ascension Day", true)),
+        49 => Some(("Pingstdagen", "Whit Sunday", true)),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_and_dates_are_inverses() {
+        assert!(number(1970, 1, 1) == 0);
+        assert!(number(2000, 3, 1) == 11017);
+        let mut day = number(1899, 12, 1);
+        let mut expected = Date { year: 1899, month: 12, day: 1 };
+        while day < number(2101, 2, 1) {
+            assert!(date(day) == expected);
+            assert!(number(expected.year, expected.month, expected.day) == day);
+            day += 1;
+            expected.day += 1;
+            if expected.day > days_in_month(expected.year, expected.month) {
+                let (y, m) = add_months(expected.year, expected.month, 1);
+                expected = Date { year: y, month: m, day: 1 };
+            }
+        }
+    }
+
+    #[test]
+    fn weeks_follow_iso() {
+        assert!(weekday(0) == 3);
+        assert!(weekday(number(2026, 12, 23)) == 2);
+        assert!(week(number(2026, 12, 23)) == 52);
+        assert!(week(number(2026, 12, 31)) == 53);
+        assert!(week(number(2027, 1, 3)) == 53);
+        assert!(week(number(2027, 1, 4)) == 1);
+        assert!(week(number(2024, 12, 30)) == 1);
+    }
+
+    #[test]
+    fn easters() {
+        assert!(easter(2024) == number(2024, 3, 31));
+        assert!(easter(2025) == number(2025, 4, 20));
+        assert!(easter(2026) == number(2026, 4, 5));
+        assert!(easter(2027) == number(2027, 3, 28));
+        assert!(easter(2038) == number(2038, 4, 25));
+    }
+
+    #[test]
+    fn swedish_holidays() {
+        let is = |y, m, d, name| holiday(number(y, m, d)).map(|h| h.0) == Some(name);
+        assert!(is(2026, 6, 19, "Midsommarafton"));
+        assert!(is(2026, 6, 20, "Midsommardagen"));
+        assert!(is(2026, 10, 31, "Alla helgons dag"));
+        assert!(is(2027, 5, 6, "Kristi himmelsfärdsdag"));
+        assert!(is(2026, 4, 3, "Långfredagen"));
+        assert!(holiday(number(2026, 12, 23)).is_none());
+    }
+}

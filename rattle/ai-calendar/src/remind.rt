@@ -1,0 +1,72 @@
+//! Reminders. A timer runs `ai-calendar remind` each minute, and it shows those
+//! that have come due since the last time, also after the computer has slept.
+
+use crate::event::DAY;
+use crate::store::{Store, home};
+use crate::words::Words;
+use crate::{os, zone};
+use std::path::PathBuf;
+
+fn state() -> PathBuf {
+    let folder = match std::env::var("XDG_STATE_HOME") {
+        Ok(folder) if folder.starts_with('/') => PathBuf::from(folder),
+        _ => home().join(".local/state"),
+    };
+    folder.join("ai-calendar")
+}
+
+/// The notification server may read tags in the text.
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// The occurrences whose reminder falls after `last` and no later than `now`,
+/// and that aren't over.
+pub fn due(store: &Store, last: i64, now: i64) -> Vec<(i64, usize)> {
+    let mut found = Vec::new();
+    for (index, event) in store.events.iter().enumerate() {
+        if let Some(before) = event.remind {
+            for start in event.starts(last - event.length(), now + before + 1) {
+                let at = start - before;
+                if at > last && at <= now && start + event.length().max(1) > now {
+                    found.push((start, index));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+pub fn run(store: &Store, words: Words) -> Result<(), String> {
+    let folder = state();
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {}", folder.display(), e))?;
+    let file = folder.join("reminded");
+    let now = zone::now();
+    let last = std::fs::read_to_string(&file).ok().and_then(|t| t.trim().parse::<i64>().ok());
+    // The first time there is nothing to catch up on, and a clock that went back starts over.
+    let last = last.filter(|t| *t <= now).unwrap_or(now - 1).max(now - DAY);
+    let (mut shown, mut failed) = (0, 0);
+    for (start, index) in due(store, last, now) {
+        let event = &store.events[index];
+        let day = start.div_euclid(DAY);
+        let mut body = words.when(event, start);
+        if day != now.div_euclid(DAY) {
+            body = format!("{}, {}", words.day(day), body);
+        }
+        if !event.place.is_empty() {
+            body = format!("{}\n{}", body, escape(&event.place));
+        }
+        let name = words.t("Kalender", "Calendar");
+        if os::run(&["notify-send", "-a", name, "-i", "lfs.ainative.Calendar", "--", &event.title, &body]) {
+            shown += 1;
+        } else {
+            failed += 1;
+        }
+    }
+    if failed > 0 && shown == 0 {
+        // The time isn't written down, so the next run tries again.
+        return Err("notify-send failed".to_string());
+    }
+    std::fs::write(&file, format!("{}\n", now)).map_err(|e| format!("{}: {}", file.display(), e))
+}

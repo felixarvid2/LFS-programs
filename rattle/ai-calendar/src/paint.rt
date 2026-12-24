@@ -1,0 +1,343 @@
+//! Drawing, by Cairo and Pango. All measures are in the window's own points,
+//! whatever the screen's scale.
+
+use crate::ffi::{self, PangoRect};
+use crate::os::c_text;
+use std::ffi::{c_char, c_void};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Color {
+    pub r: f64,
+    pub g: f64,
+    pub b: f64,
+    pub a: f64,
+}
+
+pub fn rgb(hex: u32) -> Color {
+    Color { r: (hex >> 16 & 255) as f64 / 255.0, g: (hex >> 8 & 255) as f64 / 255.0, b: (hex & 255) as f64 / 255.0, a: 1.0 }
+}
+
+impl Color {
+    pub fn alpha(self, a: f64) -> Color {
+        Color { a, ..self }
+    }
+
+    pub fn is_light(self) -> bool {
+        0.299 * self.r + 0.587 * self.g + 0.114 * self.b > 0.5
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+pub fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { x, y, w: w.max(0.0), h: h.max(0.0) }
+}
+
+impl Rect {
+    pub fn has(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn inset(&self, by: f64) -> Rect {
+        rect(self.x + by, self.y + by, self.w - 2.0 * by, self.h - 2.0 * by)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Font {
+    pub size: f64,
+    pub weight: i32,
+    pub color: Color,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Left,
+    Right,
+    Plus,
+    Close,
+    Minimize,
+    Maximize,
+    Agent,
+    Repeat,
+    Bell,
+    Send,
+    Stop,
+    Check,
+    Place,
+}
+
+pub struct Paint {
+    surface: *mut c_void,
+    cr: *mut c_void,
+    family: Vec<u8>,
+}
+
+impl Drop for Paint {
+    fn drop(&mut self) {
+        unsafe {
+            ffi::cairo_destroy(self.cr);
+            ffi::cairo_surface_flush(self.surface);
+            ffi::cairo_surface_destroy(self.surface);
+        }
+    }
+}
+
+const PI: f64 = 3.141592653589793;
+
+impl Paint {
+    /// `pixels` has room for `width * height` pixels of four bytes, for as long as this lives.
+    pub fn new(pixels: *mut u8, width: i32, height: i32, scale: f64, family: &str) -> Paint {
+        unsafe {
+            let surface = ffi::cairo_image_surface_create_for_data(pixels, 0, width, height, width * 4);
+            let cr = ffi::cairo_create(surface);
+            // 0 is "clear": the corners of the window are see-through.
+            ffi::cairo_set_operator(cr, 0);
+            ffi::cairo_paint(cr);
+            ffi::cairo_set_operator(cr, 2);
+            ffi::cairo_scale(cr, scale, scale);
+            Paint { surface, cr, family: c_text(family) }
+        }
+    }
+
+    fn color(&self, c: Color) {
+        unsafe { ffi::cairo_set_source_rgba(self.cr, c.r, c.g, c.b, c.a) }
+    }
+
+    fn outline(&self, r: Rect, corner: f64) {
+        let corner = corner.min(r.w / 2.0).min(r.h / 2.0);
+        unsafe {
+            ffi::cairo_new_path(self.cr);
+            if corner < 0.5 {
+                ffi::cairo_rectangle(self.cr, r.x, r.y, r.w, r.h);
+                return;
+            }
+            ffi::cairo_arc(self.cr, r.x + r.w - corner, r.y + corner, corner, -PI / 2.0, 0.0);
+            ffi::cairo_arc(self.cr, r.x + r.w - corner, r.y + r.h - corner, corner, 0.0, PI / 2.0);
+            ffi::cairo_arc(self.cr, r.x + corner, r.y + r.h - corner, corner, PI / 2.0, PI);
+            ffi::cairo_arc(self.cr, r.x + corner, r.y + corner, corner, PI, 1.5 * PI);
+            ffi::cairo_close_path(self.cr);
+        }
+    }
+
+    pub fn fill(&self, r: Rect, corner: f64, color: Color) {
+        self.outline(r, corner);
+        self.color(color);
+        unsafe { ffi::cairo_fill(self.cr) }
+    }
+
+    pub fn frame(&self, r: Rect, corner: f64, width: f64, color: Color) {
+        self.outline(r.inset(width / 2.0), corner);
+        self.color(color);
+        unsafe {
+            ffi::cairo_set_line_width(self.cr, width);
+            ffi::cairo_stroke(self.cr);
+        }
+    }
+
+    /// Nothing is drawn outside of `r` until `unclip`.
+    pub fn clip(&self, r: Rect, corner: f64) {
+        unsafe { ffi::cairo_save(self.cr) }
+        self.outline(r, corner);
+        unsafe { ffi::cairo_clip(self.cr) }
+    }
+
+    pub fn unclip(&self) {
+        unsafe { ffi::cairo_restore(self.cr) }
+    }
+
+    /// `lines` 0 wraps as far as needed. Otherwise what doesn't fit ends in an ellipsis.
+    fn layout(&self, text: &str, font: Font, width: f64, lines: i32) -> *mut c_void {
+        unsafe {
+            let layout = ffi::pango_cairo_create_layout(self.cr);
+            let description = ffi::pango_font_description_new();
+            ffi::pango_font_description_set_family(description, self.family.as_ptr() as *const c_char);
+            ffi::pango_font_description_set_weight(description, font.weight);
+            ffi::pango_font_description_set_absolute_size(description, font.size * 1024.0);
+            ffi::pango_layout_set_font_description(layout, description as *const c_void);
+            ffi::pango_font_description_free(description);
+            ffi::pango_layout_set_text(layout, text.as_ptr(), text.len() as i32);
+            if width > 0.0 {
+                ffi::pango_layout_set_width(layout, (width * 1024.0) as i32);
+                ffi::pango_layout_set_wrap(layout, 2);
+                if lines > 0 {
+                    ffi::pango_layout_set_height(layout, -lines);
+                    ffi::pango_layout_set_ellipsize(layout, 3);
+                }
+            }
+            layout
+        }
+    }
+
+    fn size_of(&self, layout: *mut c_void) -> (f64, f64) {
+        let (mut w, mut h) = (0i32, 0i32);
+        unsafe { ffi::pango_layout_get_pixel_size(layout, &raw mut w, &raw mut h) }
+        (w as f64, h as f64)
+    }
+
+    pub fn measure(&self, text: &str, font: Font, width: f64, lines: i32) -> (f64, f64) {
+        let layout = self.layout(text, font, width, lines);
+        let size = self.size_of(layout);
+        unsafe { ffi::g_object_unref(layout) }
+        size
+    }
+
+    /// Gives the size that it took.
+    pub fn text(&self, text: &str, font: Font, x: f64, y: f64, width: f64, lines: i32) -> (f64, f64) {
+        let layout = self.layout(text, font, width, lines);
+        let size = self.size_of(layout);
+        self.color(font.color);
+        unsafe {
+            ffi::cairo_move_to(self.cr, x, y);
+            ffi::pango_cairo_show_layout(self.cr, layout);
+            ffi::g_object_unref(layout);
+        }
+        size
+    }
+
+    /// One line in the middle of `r`.
+    pub fn centered(&self, text: &str, font: Font, r: Rect) {
+        let (w, h) = self.measure(text, font, r.w, 1);
+        self.text(text, font, r.x + (r.w - w) / 2.0, r.y + (r.h - h) / 2.0, r.w, 1);
+    }
+
+    /// One line at the left of `r`, in the middle of its height.
+    pub fn line(&self, text: &str, font: Font, r: Rect) -> f64 {
+        let (w, h) = self.measure(text, font, r.w, 1);
+        self.text(text, font, r.x, r.y + (r.h - h) / 2.0, r.w, 1);
+        w
+    }
+
+    /// Where the cursor stands before the byte `index`: x, y and height.
+    pub fn place_of(&self, text: &str, font: Font, width: f64, index: usize) -> (f64, f64, f64) {
+        let layout = self.layout(text, font, width, 0);
+        let mut pos = PangoRect { x: 0, y: 0, width: 0, height: 0 };
+        unsafe {
+            ffi::pango_layout_index_to_pos(layout, index as i32, &raw mut pos);
+            ffi::g_object_unref(layout);
+        }
+        (pos.x as f64 / 1024.0, pos.y as f64 / 1024.0, pos.height as f64 / 1024.0)
+    }
+
+    /// The byte that a click lands before.
+    pub fn index_at(&self, text: &str, font: Font, width: f64, x: f64, y: f64) -> usize {
+        let layout = self.layout(text, font, width, 0);
+        let (mut index, mut after) = (0i32, 0i32);
+        unsafe {
+            ffi::pango_layout_xy_to_index(layout, (x * 1024.0) as i32, (y * 1024.0) as i32, &raw mut index, &raw mut after);
+            ffi::g_object_unref(layout);
+        }
+        let mut at = (index.max(0) as usize).min(text.len());
+        for _ in 0..after {
+            if let Some(c) = text.get(at..).and_then(|rest| rest.chars().next()) {
+                at += c.len_utf8();
+            }
+        }
+        at
+    }
+
+    /// Lines from point to point, in a square of 16 that is `size` wide at (x, y).
+    fn strokes(&self, x: f64, y: f64, size: f64, width: f64, lines: &[&[(f64, f64)]]) {
+        let k = size / 16.0;
+        unsafe {
+            ffi::cairo_new_path(self.cr);
+            for line in lines {
+                let mut first = true;
+                for (a, b) in line.iter() {
+                    if first {
+                        ffi::cairo_move_to(self.cr, x + a * k, y + b * k);
+                    } else {
+                        ffi::cairo_line_to(self.cr, x + a * k, y + b * k);
+                    }
+                    first = false;
+                }
+            }
+            ffi::cairo_set_line_width(self.cr, width * k);
+            ffi::cairo_set_line_cap(self.cr, 1);
+            ffi::cairo_set_line_join(self.cr, 1);
+            ffi::cairo_stroke(self.cr);
+        }
+    }
+
+    fn arc(&self, x: f64, y: f64, r: f64, from: f64, to: f64) {
+        unsafe {
+            ffi::cairo_new_path(self.cr);
+            ffi::cairo_arc(self.cr, x, y, r, from * PI, to * PI);
+        }
+    }
+
+    fn star(&self, x: f64, y: f64, r: f64) {
+        let c = r * 0.18;
+        unsafe {
+            ffi::cairo_new_path(self.cr);
+            ffi::cairo_move_to(self.cr, x, y - r);
+            ffi::cairo_curve_to(self.cr, x + c, y - c, x + c, y - c, x + r, y);
+            ffi::cairo_curve_to(self.cr, x + c, y + c, x + c, y + c, x, y + r);
+            ffi::cairo_curve_to(self.cr, x - c, y + c, x - c, y + c, x - r, y);
+            ffi::cairo_curve_to(self.cr, x - c, y - c, x - c, y - c, x, y - r);
+            ffi::cairo_fill(self.cr);
+        }
+    }
+
+    pub fn icon(&self, icon: Icon, r: Rect, size: f64, color: Color) {
+        let x = r.x + (r.w - size) / 2.0;
+        let y = r.y + (r.h - size) / 2.0;
+        let k = size / 16.0;
+        self.color(color);
+        match icon {
+            Icon::Left => self.strokes(x, y, size, 2.0, &[&[(10.0, 3.0), (5.0, 8.0), (10.0, 13.0)]]),
+            Icon::Right => self.strokes(x, y, size, 2.0, &[&[(6.0, 3.0), (11.0, 8.0), (6.0, 13.0)]]),
+            Icon::Plus => self.strokes(x, y, size, 2.0, &[&[(8.0, 3.0), (8.0, 13.0)], &[(3.0, 8.0), (13.0, 8.0)]]),
+            Icon::Close => self.strokes(x, y, size, 2.0, &[&[(4.0, 4.0), (12.0, 12.0)], &[(12.0, 4.0), (4.0, 12.0)]]),
+            Icon::Minimize => self.strokes(x, y, size, 2.0, &[&[(4.0, 11.0), (12.0, 11.0)]]),
+            Icon::Maximize => self.strokes(
+                x,
+                y,
+                size,
+                1.8,
+                &[&[(9.0, 3.5), (12.5, 3.5), (12.5, 7.0)], &[(7.0, 12.5), (3.5, 12.5), (3.5, 9.0)], &[(12.0, 4.0), (9.5, 6.5)], &[(4.0, 12.0), (6.5, 9.5)]],
+            ),
+            Icon::Check => self.strokes(x, y, size, 2.0, &[&[(3.0, 8.5), (6.5, 12.0), (13.0, 4.5)]]),
+            Icon::Stop => self.fill(rect(x + 4.0 * k, y + 4.0 * k, 8.0 * k, 8.0 * k), 1.5 * k, color),
+            Icon::Send => self.strokes(x, y, size, 2.0, &[&[(8.0, 13.0), (8.0, 3.5)], &[(4.0, 7.5), (8.0, 3.5), (12.0, 7.5)]]),
+            Icon::Agent => {
+                self.star(x + 6.5 * k, y + 9.0 * k, 6.0 * k);
+                self.star(x + 12.8 * k, y + 3.4 * k, 3.0 * k);
+            }
+            Icon::Repeat => {
+                self.arc(x + 8.0 * k, y + 8.0 * k, 5.0 * k, -0.35, 1.3);
+                unsafe {
+                    ffi::cairo_set_line_width(self.cr, 1.7 * k);
+                    ffi::cairo_stroke(self.cr);
+                }
+                self.strokes(x, y, size, 1.7, &[&[(10.5, 0.9), (10.4, 3.7), (13.4, 4.2)]]);
+            }
+            Icon::Bell => {
+                self.strokes(
+                    x,
+                    y,
+                    size,
+                    1.6,
+                    &[&[(3.0, 11.5), (4.5, 9.5), (4.5, 6.5), (6.0, 4.0), (8.0, 3.2), (10.0, 4.0), (11.5, 6.5), (11.5, 9.5), (13.0, 11.5), (3.0, 11.5)], &[(7.0, 14.0), (9.0, 14.0)]],
+                );
+            }
+            Icon::Place => {
+                self.strokes(
+                    x,
+                    y,
+                    size,
+                    1.6,
+                    &[&[(8.0, 14.0), (4.2, 8.6), (3.8, 6.0), (5.2, 3.4), (8.0, 2.3), (10.8, 3.4), (12.2, 6.0), (11.8, 8.6), (8.0, 14.0)]],
+                );
+                self.arc(x + 8.0 * k, y + 6.4 * k, 1.5 * k, 0.0, 2.0);
+                unsafe { ffi::cairo_fill(self.cr) }
+            }
+        }
+    }
+}

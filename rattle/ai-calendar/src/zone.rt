@@ -1,0 +1,91 @@
+//! Between UTC, other time zones and the clock on the wall, by C's time functions.
+//! All times are minutes since 1970, see `event`.
+
+use crate::event::DAY;
+use crate::ffi::{self, Tm};
+use crate::os::c_text;
+use std::ffi::c_char;
+use std::ptr;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn tm(time: i64) -> Tm {
+    let d = dates::date(time.div_euclid(DAY));
+    let m = time.rem_euclid(DAY);
+    Tm {
+        sec: 0,
+        min: (m % 60) as i32,
+        hour: (m / 60) as i32,
+        mday: d.day as i32,
+        mon: d.month as i32 - 1,
+        year: (d.year - 1900) as i32,
+        wday: 0,
+        yday: 0,
+        isdst: -1,
+        gmtoff: 0,
+        zone: ptr::null::<c_char>(),
+    }
+}
+
+/// Now in UTC, in seconds.
+pub fn seconds() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(time) => time.as_secs() as i64,
+        Err(_) => 0,
+    }
+}
+
+pub fn from_utc(time: i64) -> i64 {
+    let seconds: i64 = time * 60;
+    let mut local = tm(0);
+    let found = unsafe {
+        ffi::tzset();
+        ffi::localtime_r(&raw const seconds, &raw mut local)
+    };
+    if found.is_null() {
+        return time;
+    }
+    dates::number(local.year as i64 + 1900, local.mon as i64 + 1, local.mday as i64) * DAY
+        + local.hour as i64 * 60
+        + local.min as i64
+}
+
+pub fn now() -> i64 {
+    from_utc(seconds().div_euclid(60))
+}
+
+/// The clock on the wall here when it shows `time` in the zone `name`.
+/// An unknown zone counts as this one, since that is the likely meaning.
+pub fn from_zone(time: i64, name: &str) -> i64 {
+    // Outlook and others put a prefix before the usual name.
+    let known = |name: &str| {
+        !name.contains("..") && !name.starts_with('/') && std::path::Path::new(&format!("/usr/share/zoneinfo/{}", name)).is_file()
+    };
+    let mut name = name;
+    while !known(name) {
+        match name.split_once('/') {
+            Some((_, rest)) if !rest.is_empty() => name = rest,
+            _ => return time,
+        }
+    }
+    let key = c_text("TZ");
+    let before = std::env::var("TZ").ok();
+    let value = c_text(&format!(":{}", name));
+    let mut there = tm(time);
+    let seconds = unsafe {
+        ffi::setenv(key.as_ptr() as *const c_char, value.as_ptr() as *const c_char, 1);
+        ffi::tzset();
+        let seconds = ffi::mktime(&raw mut there);
+        match &before {
+            Some(before) => {
+                let before = c_text(before);
+                ffi::setenv(key.as_ptr() as *const c_char, before.as_ptr() as *const c_char, 1);
+            }
+            None => {
+                ffi::unsetenv(key.as_ptr() as *const c_char);
+            }
+        }
+        ffi::tzset();
+        seconds
+    };
+    from_utc(seconds.div_euclid(60))
+}

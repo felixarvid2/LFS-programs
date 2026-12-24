@@ -1,0 +1,31 @@
+//! Runs the tests of a crate that was built with `--tests`; see test.sh.
+//! With no argument it lists them, and with a test's name it runs that one. A test that fails panics,
+//! which ends the process, so each has to have one of its own.
+
+#![dialect(Rust)]
+
+macro_rules! run {
+    ($($id:literal => $test:path,)*) => {
+        fn main() -> u8 {
+            let wanted = std::env::args().nth(1);
+            $(
+                match &wanted {
+                    None => println!("{}", stringify!($test)),
+                    Some(name) if name.as_str() == stringify!($test) => {
+                        $test();
+                        return 0;
+                    }
+                    _ => {}
+                }
+            )*
+            // No such test, unless this was to list them.
+            if wanted.is_some() { 2 } else { 0 }
+        }
+    };
+}
+
+macro_rules! with_tests {
+    ($callback:ident) => { builtin # with_tests };
+}
+
+with_tests!(run);

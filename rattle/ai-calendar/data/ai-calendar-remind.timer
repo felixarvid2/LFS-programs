@@ -1,0 +1,11 @@
+[Unit]
+Description=Look for calendar reminders each minute
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=1s
+
+[Install]
+WantedBy=graphical-session.target
