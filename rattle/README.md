@@ -48,7 +48,7 @@ Kalendern är byggd med Rattles kompilator och provad i en container:
 
 Agenten är provad mot en låtsad goose, inte en riktig, och påminnelserna mot ett låtsat `notify-send`. Kalendern är inte provad i COSMIC eller på laptopen.
 
-Kalenderns recept är kört med `lpkg` i en testrot. Receptet för Rattle är inte kört från början till slut: kompilatorn byggdes med samma skript, men för hand och i tre omgångar.
+Båda recepten är körda med `lpkg` i en testrot. Ett steg hoppades över där: när AnTT bygger kompilatorn, som tar flera timmar. Det är kört för hand med samma skript, i tre omgångar.
 
 ## Begränsningar
 
