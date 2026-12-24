@@ -160,7 +160,7 @@ Anteckningarna är ett läge i texteditorn [Kladd](https://github.com/felixarvid
 
 ## Vad som är provat
 
-Kalendern är inte färdigprovad, se [rattle/README.md](rattle/README.md#vad-som-är-provat). De andra programmen är klickade igenom i COSMIC:s fönsterhanterare i en container, i ljust och mörkt läge och i dubbel skala, och ljudet är inspelat och mätt. **De är inte provade på laptopen än.** Det som återstår där är ljudkortet, flera skärmar, mediatangenterna och notisen efter en skärmbild.
+Vad som är provat i kalendern står i [rattle/README.md](rattle/README.md#vad-som-är-provat). De andra programmen är klickade igenom i COSMIC:s fönsterhanterare i en container, i ljust och mörkt läge och i dubbel skala, och ljudet är inspelat och mätt. **De är inte provade på laptopen än.** Det som återstår där är ljudkortet, flera skärmar, mediatangenterna och notisen efter en skärmbild.
 
 ## Koden
 

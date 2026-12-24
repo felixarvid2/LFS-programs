@@ -12,8 +12,8 @@ Kopiera recepten till LFS-repot och bygg:
 
 ```sh
 sudo cp -r recipes/rattle recipes/ai-calendar /usr/src/ai-native-lfs/recipes/
-sudo lpkg install rattle         # tar timmar, tiden är inte mätt än
-sudo lpkg install ai-calendar    # inte provat än
+sudo lpkg install rattle         # runt fem timmar på fyra kärnor
+sudo lpkg install ai-calendar    # under en minut
 sudo lpkg remove rattle          # om du vill, den behövs bara för att bygga
 ```
 
@@ -40,9 +40,15 @@ systemctl --user enable --now ai-calendar-remind.timer
 
 ## Vad som är provat
 
-**Kalendern är inte byggd med Rattles kompilator än**, och recepten är inte körda. Koden är hittills byggd och provad med Rusts kompilator, eftersom dialekten ligger så nära Rust: 27 enhetstester, och fönstret genomklickat i Sway i en container, i ljust och mörkt läge, smalt fönster och dubbel skala. Den startar också i Weston.
+Kalendern är byggd med Rattles kompilator och provad i en container:
+
+- 27 enhetstester (`./test.sh ~/rattle-kompilator`).
+- Fönstret genomklickat i Sway, i ljust och mörkt läge, smalt fönster och dubbel skala. Den startar också i Weston.
+- Alla kommandon i terminalen.
 
 Agenten är provad mot en låtsad goose, inte en riktig, och påminnelserna mot ett låtsat `notify-send`. Kalendern är inte provad i COSMIC eller på laptopen.
+
+Kalenderns recept är kört med `lpkg` i en testrot. Receptet för Rattle är inte kört från början till slut: kompilatorn byggdes med samma skript, men för hand och i tre omgångar.
 
 ## Begränsningar
 
@@ -58,4 +64,5 @@ Agenten är provad mot en låtsad goose, inte en riktig, och påminnelserna mot 
 | `ai-calendar/src/` | Kalendern |
 | `ai-calendar/src/agent.rt`, `suggest.rt` | Samtalet med goose, och vad som gör ett svar till ett förslag |
 | `ai-calendar/src/wire.rt`, `window.rt` | Wayland |
+| `tests.rt`, `test.sh` | Kör enhetstesterna |
 | `recipes/` | lpkg-recepten för Rattle och kalendern |

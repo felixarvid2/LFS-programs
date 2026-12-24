@@ -24,7 +24,7 @@ commit = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
 
 [[source]]
 git = "https://github.com/felixarvid2/LFS-programs"
-commit = "e18bb9192f495cb1e0034f53a9c7cd90037bb33c"
+commit = "28a3060cfb94686194a155a1bfa6265c4176bdb5"
 
 [[source]]
 url = "https://static.rust-lang.org/dist/2026-08-15/rustc-nightly-x86_64-unknown-linux-gnu.tar.xz"
