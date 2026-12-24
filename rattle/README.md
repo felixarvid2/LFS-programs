@@ -34,7 +34,7 @@ sudo ./install.sh
 systemctl --user enable --now ai-calendar-remind.timer
 ```
 
-`toolchain.sh` fortsätter där den slutade om den avbryts.
+`toolchain.sh` fortsätter ungefär där den slutade om den avbryts. Bara sista steget görs om från början.
 
 </details>
 

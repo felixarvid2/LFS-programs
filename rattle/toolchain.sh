@@ -6,7 +6,8 @@
 # no prover and no optimizer, so what it builds is unproved. The other stages add both, but need 32 GB
 # of memory and several hours more.
 #
-# It takes long. A run goes on from where the last one stopped, if RATTLE still has its build/ folder.
+# It takes hours. A run goes on from where the last one stopped, if RATTLE still has its build/ folder.
+# Only the last step, from "survey" on, starts over.
 # Needs the Rust toolchain that antt/rust-toolchain.toml names, with the target
 # x86_64-unknown-linux-musl, and crates.io.
 set -euo pipefail
